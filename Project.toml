@@ -1,8 +1,30 @@
 name = "jugds"
 uuid = "6a2db74c-42a8-4442-9336-9d82e1af24c3"
-authors = ["Xiuwen Zheng <zhengxwen@gmail.com>"]
+authors = ["Xiuwen Zheng <zhengx@u.washington.edu>"]
 version = "0.1.0"
 
 [deps]
-DataStructures = "864edb3b-99cc-5e75-8d2d-829cb0a9cfe8"
+CodecLz4 = "5ba52731-8f18-5e0d-9241-30f10d1ec561"
+CodecXz = "ba30903b-d9e8-5048-a5ec-d1f5b0d4b47b"
+CodecZlib = "944b1d66-785c-5afd-91f1-9de20f533193"
+Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
+MD5 = "6ac74813-4b46-53a4-afec-0b5dc9d7885c"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+
+[compat]
+CodecLz4 = "0.4"
+CodecXz = "0.7"
+CodecZlib = "0.7"
+Downloads = "1.6.0"
+MD5 = "0.2.3"
+Printf = "1"
+SHA = "0.7.0, 1"
+julia = "1.10"
+
+[extras]
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test", "Sockets"]
