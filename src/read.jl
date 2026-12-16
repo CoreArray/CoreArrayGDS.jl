@@ -1,0 +1,266 @@
+# Reading array nodes: whole, a block (start/count) or a selection per dimension.
+#
+# CoreArray stores arrays column-major (the first dimension varies fastest).
+# Partial reads fetch only the bytes they need wherever the storage type and the
+# compression allow it, which also makes them cheap over the network.
+
+"""Throw unless the data of `n` can be read."""
+check_readable(n::AbstractGDSObj) =
+    throw(GDSObjError("Node '$(full_name(n))' has no array data to read"))
+function check_readable(n::AbstractGDSArray)
+    n.writer === nothing || throw(GDSObjError("Node '$(full_name(n))' is in " *
+        "append/write mode; call readmode_gdsn first"))
+    is_supported(n) || throw(GDSArrayError(
+        "Reading the storage '$(storage_label(n))' is not yet supported"))
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
+
+"""
+    read_gdsn(obj, start=Int[], count=Int[]) -> Array
+
+Read the data array of a node (decompressing if needed). Optional `start` and
+`count` (1-based, one value per dimension; a `count` of -1 means "to the end")
+select a block.
+"""
+function read_gdsn(obj::AbstractGDSObj, start::Vector{<:Integer}=Int[],
+                   count::Vector{<:Integer}=Int[], cvt::AbstractString="")
+    check_readable(obj)
+    (obj.data_id == 0 || isempty(obj.dim)) && return read_type(obj)[]
+    isempty(start) && isempty(count) && return read_all(obj)
+    return read_block(obj, block_ranges(obj.dim, start, count))
+end
+
+"""
+    readex_gdsn(obj, sel) -> Array
+
+Read a per-dimension *selection* of a node — the equivalent of R's
+`readex.gdsn`. `sel` gives one selector per dimension; each selector is a
+`Bool` mask (length = that dimension), a vector of 1-based indices, or
+`nothing`/`Colon()` for "all". The result is `A[sel...]` (a Cartesian
+selection), reading only the selected parts of the array where possible.
+
+For a 1-D node, `sel` may be a bare mask/index vector.
+
+```julia
+readex_gdsn(m, ([true,false,true], [false,true,true,false]))  # rows 1,3 × cols 2,3
+readex_gdsn(v, v_mask)                                        # 1-D Bool selection
+```
+"""
+function readex_gdsn(obj::AbstractGDSObj, sel)
+    check_readable(obj)
+    isempty(obj.dim) && return read_gdsn(obj)
+    idx = normalize_sel(sel, obj.dim)
+    any(isempty, idx) && return Array{read_type(obj)}(undef, length.(idx)...)
+    _can_range_read(obj) && return read_selected(obj, idx, span_reader(obj))
+    # otherwise read the bounding box and select within it
+    box = UnitRange{Int}[minimum(i):maximum(i) for i in idx]
+    return read_block(obj, box)[(i .- (first(b) - 1) for (i, b) in zip(idx, box))...]
+end
+
+# ---------------------------------------------------------------------------
+# Selections
+# ---------------------------------------------------------------------------
+
+"""Check `start`/`count` and turn them into one range per dimension."""
+function block_ranges(dim::Vector{Int}, start, count)
+    length(start) == length(count) == length(dim) ||
+        throw(GDSArrayError("start/count must have length $(length(dim))"))
+    return map(eachindex(dim)) do i
+        s = Int(start[i])
+        c = count[i] < 0 ? dim[i] - s + 1 : Int(count[i])
+        (s >= 1 && c >= 0 && s + c - 1 <= dim[i]) ||
+            throw(GDSArrayError("start/count out of range on dim $i"))
+        s:s+c-1
+    end
+end
+
+"""One vector of 1-based indices per dimension from the argument of `readex_gdsn`."""
+function normalize_sel(sel, dim::Vector{Int})
+    bare = length(dim) == 1 && sel isa AbstractVector && !(eltype(sel) <: AbstractVector)
+    sels = bare ? (sel,) : sel
+    length(sels) == length(dim) || throw(GDSArrayError(
+        "readex_gdsn: `sel` must have one selector per dimension ($(length(dim)))"))
+    return Vector{Int}[_sel_indices(s, d) for (s, d) in zip(sels, dim)]
+end
+
+_sel_indices(::Union{Nothing,Colon}, d::Int) = collect(1:d)
+function _sel_indices(s::AbstractVector{Bool}, d::Int)
+    length(s) == d || throw(GDSArrayError(
+        "readex_gdsn: Bool selector length $(length(s)) ≠ dimension $d"))
+    return findall(s)
+end
+function _sel_indices(s::AbstractVector{<:Integer}, d::Int)
+    all(i -> 1 <= i <= d, s) ||
+        throw(GDSArrayError("readex_gdsn: an index is out of the range 1:$d"))
+    return collect(Int, s)
+end
+
+# ---------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------
+
+function read_all(n::AbstractGDSArray)
+    raw = decompress(n.pipe, stream_bytes(n.blocks, n.data_id))
+    flat = decode(n, raw, prod(n.dim))
+    return length(n.dim) == 1 ? flat : reshape(flat, n.dim...)
+end
+
+"""Read the block given by one range per dimension."""
+function read_block(n::AbstractGDSArray, rng::Vector{UnitRange{Int}})
+    any(isempty, rng) && return Array{read_type(n)}(undef, length.(rng)...)
+    if _can_range_read(n)
+        stride = cumprod([1; n.dim[1:end-1]])
+        lo = sum((first.(rng) .- 1) .* stride)
+        hi = sum((last.(rng) .- 1) .* stride)
+        total = prod(length, rng)
+        if hi - lo + 1 == total                 # contiguous on disk: a single span
+            flat = span_reader(n)(lo, total)
+            return length(rng) == 1 ? flat : reshape(flat, length.(rng)...)
+        end
+        # e.g. a few rows of a wide matrix: skip the data between the columns
+        return read_selected(n, collect.(rng), span_reader(n))
+    elseif length(n.dim) == 1 && n.pipe === nothing && has_checkpoints(n)
+        return read_range(n, first(rng[1]) - 1, length(rng[1]))
+    end
+    return read_all(n)[rng...]
+end
+
+# Whether any range of elements can be read by itself: fixed-width elements,
+# either not compressed or compressed in blocks.
+_can_range_read(n::AbstractGDSArray) = n isa ANY_FIXED && n.pipe isa Union{Nothing,PIPE_RA}
+
+"""
+A function `(off, len) -> bytes` that reads the decompressed data of a node; for
+`_ra` compression, recently used blocks are cached between the calls.
+"""
+function raw_reader(n::AbstractGDSArray)
+    cread = (off, len) -> stream_bytes_range(n.blocks, n.data_id, off, len)
+    n.pipe === nothing && return cread
+    r = ra_open(cread, typeof(n.pipe))
+    return (off, len) -> ra_read_range!(r, Int64(off), Int64(len))
+end
+
+"""
+A function `(e0, m) -> Vector` that decodes `m` consecutive elements of a
+fixed-width node from the 0-based element `e0`, reading only the bytes covering
+them. Bit-packed elements need not begin on a byte boundary.
+"""
+function span_reader(n::ANY_FIXED)
+    raw = raw_reader(n)
+    nbit = bits_of(n)
+    return function (e0, m)
+        bit_lo = Int64(e0) * nbit
+        byte_lo = bit_lo >> 3
+        byte_hi = (bit_lo + Int64(m) * nbit + 7) >> 3       # exclusive
+        return decode_span(n, raw(byte_lo, byte_hi - byte_lo), Int(m),
+                           Int(bit_lo - (byte_lo << 3)))
+    end
+end
+
+# Read a Cartesian selection by fetching, for each selected combination of the
+# outer (slow) dimensions, just the span of the first dimension, which is
+# contiguous. Unselected outer slices are never read (gdsfmt: IterRDataEx).
+function read_selected(n::ANY_FIXED, idx::Vector{Vector{Int}}, span)
+    stride = cumprod([1; n.dim[1:end-1]])
+    lo, hi = extrema(idx[1])
+    pos = idx[1] .- (lo - 1)                                # positions within the span
+    out = Array{read_type(n)}(undef, length.(idx)...)
+    for J in CartesianIndices(Tuple(length.(idx[2:end])))
+        base = lo - 1
+        for k in 2:length(idx)
+            base += (idx[k][J[k-1]] - 1) * stride[k]
+        end
+        out[:, J] = view(span(base, hi - lo + 1), pos)
+    end
+    return out
+end
+
+# ---------------------------------------------------------------------------
+# 1-D variable-length types: seek to the nearest checkpoint and decode from there
+# ---------------------------------------------------------------------------
+
+"""Whether `read_range` can be used for an uncompressed node."""
+has_checkpoints(::AbstractGDSArray) = false
+has_checkpoints(n::Union{ANY_VLINT,GDSSpArray}) = n.index_id != 0
+has_checkpoints(::ANY_VLSTR) = true
+
+"""Read `m` elements of a 1-D node from the 0-based element `e0`."""
+read_range(n::ANY_VLINT, e0::Int, m::Int) =
+    decode_vlint_range(raw_reader(n), stream_bytes(n.blocks, n.index_id),
+                       stream_size(n.blocks, n.data_id), e0, m, n isa GDSVLInt)
+read_range(n::GDSSpArray{T}, e0::Int, m::Int) where {T} =
+    decode_sparse_range(raw_reader(n), stream_bytes(n.blocks, n.index_id),
+                        stream_size(n.blocks, n.data_id), e0, m, T)
+
+# Strings have no checkpoints of the type above. The offset of every
+# `STR_STRIDE`-th string is found on the first use, and kept in the node.
+const STR_STRIDE = 256
+
+function read_range(n::ANY_VLSTR, e0::Int, m::Int)
+    pos = string_index!(n).pos
+    k, skip_n = divrem(e0, STR_STRIDE)
+    k_end = cld(e0 + m, STR_STRIDE)                         # first checkpoint not needed
+    lo = pos[k+1]
+    hi = k_end < length(pos) ? pos[k_end+1] : stream_size(n.blocks, n.data_id)
+    bytes = stream_bytes_range(n.blocks, n.data_id, lo, hi - lo)
+    return decode(n, bytes, skip_n + m)[skip_n+1:end]
+end
+
+function string_index!(n::ANY_VLSTR)
+    n.index === nothing || return n.index
+    w = DataWindow(n.blocks, n.data_id)
+    total = prod(n.dim)
+    offsets = Int64[]
+    pos = Int64(0)
+    for i in 0:total-1
+        i % STR_STRIDE == 0 && push!(offsets, pos)
+        i < total - 1 && (pos = skip_string(n, w, pos))
+    end
+    return n.index = StreamIndex(offsets)
+end
+
+# A sliding window on a stream, to scan it byte by byte in bounded memory
+mutable struct DataWindow
+    blocks::BlockCollection
+    id::UInt32
+    size::Int64
+    start::Int64                       # stream offset of buf[1]
+    buf::Vector{UInt8}
+end
+DataWindow(bc::BlockCollection, id::UInt32) = DataWindow(bc, id, stream_size(bc, id), 0, UInt8[])
+
+@inline function byte_at(w::DataWindow, pos::Int64)
+    i = pos - w.start
+    if !(0 <= i < length(w.buf))
+        pos < w.size || throw(GDSArrayError("Unexpected end of the string data"))
+        w.start = pos
+        w.buf = stream_bytes_range(w.blocks, w.id, pos, min(Int64(1) << 20, w.size - pos))
+        i = Int64(0)
+    end
+    return w.buf[i+1]
+end
+
+# Offset of the string after the one at `pos`
+function skip_string(::GDSString{U}, w::DataWindow, pos::Int64) where {U}
+    len = Int64(0)
+    shift = 0
+    while true                                              # packed number of code units
+        b = byte_at(w, pos)
+        pos += 1
+        len |= Int64(b & 0x7f) << shift
+        b & 0x80 == 0 && break
+        shift += 7
+        shift < 56 || throw(GDSArrayError("Invalid string length"))
+    end
+    return pos + len * sizeof(U)
+end
+function skip_string(::GDSCString{U}, w::DataWindow, pos::Int64) where {U}
+    while !all(k -> byte_at(w, pos + k) == 0x00, 0:sizeof(U)-1)
+        pos += sizeof(U)
+    end
+    return pos + sizeof(U)
+end
