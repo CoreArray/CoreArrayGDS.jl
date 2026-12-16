@@ -1,8 +1,0 @@
-language: julia
-
-env:
-  - CC=clang CXX=clang
-
-julia:
-  - 1.4.1
-
