@@ -28,6 +28,15 @@ where the whole node is read and decompressed first:
 - compressed nodes of variable-length types: strings other than `fstring`, sparse
   arrays, `vl_int` and `vl_uint`.
 
+Data with random-access compression are stored in blocks, usually of 256 KB. The
+blocks decompressed last are kept in memory, at most 32 MB for a file, so reading a
+node part by part does not decompress a block again for each part. They are released
+by `close_gds`, or for a node by [`unload_gdsn`](@ref).
+
+The position in the file and these blocks belong to the open file: do not read from
+one `GDSFile` in several threads at the same time. Open the file once in each thread
+instead, as [`clusterapply_gdsn`](@ref) does.
+
 ## Incremental editing
 
 `open_gds(file, false)` opens the file for editing without loading data. Adding a
@@ -60,7 +69,7 @@ cleanup_gds("huge.gds")    # memory-flat, even for a 100 GB file
 | Operation | Memory used |
 |:--|:--|
 | `open_gds` (read or edit) | block table + node tree (metadata only) |
-| `read_gdsn` | the requested node / sub-block (exceptions above) |
+| `read_gdsn` | the requested node / sub-block (exceptions above), and at most 32 MB of decompressed blocks |
 | `add_gdsn` / `delete_gdsn` | the affected node + its parent's directory |
 | `cleanup_gds` | one fixed-size streaming buffer |
 

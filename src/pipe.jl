@@ -290,28 +290,28 @@ end
 
 """
 A reader over a random-access (`_ra`) compressed stream (C++ `CdRA_Read`). It
-parses the block index once and keeps the recently decoded blocks, so repeated
+parses the block index once and keeps the decoded blocks in a cache, so repeated
 or clustered reads within a block do not decompress it again.
 """
-mutable struct RA_Read{T<:PIPE_RA}
+struct RA_Read{T<:PIPE_RA}
     cread::Function                  # (off, len) -> compressed bytes at stream offset
     level::Int                       # compression level in the LZ4 header
     cmpstart::Vector{Int64}          # offset of each block's data in the stream
     cmplen::Vector{Int}              # compressed size of each block
     rawstart::Vector{Int64}          # length nblock+1, cumulative raw offsets
-    cache::Dict{Int,Vector{UInt8}}   # block index (1-based) -> decoded bytes
-    order::Vector{Int}               # LRU order, most-recent at the end
-    maxblocks::Int
+    cache::BlockCache                # may hold the blocks of other streams too
+    id::UInt32                       # the stream, in the cache
 end
 
 """
-    ra_open(cread, T; maxblocks=8) -> RA_Read
+    ra_open(cread, T, cache=BlockCache(), id=0) -> RA_Read
 
 Open a stream written by the pipe type `T` for ranged reads, parsing its block
 index. `cread(off, len)` returns `len` compressed bytes at stream offset `off`.
-The reader caches up to `maxblocks` decoded blocks (LRU).
+The decoded blocks are kept in `cache` under `id`.
 """
-function ra_open(cread, ::Type{T}; maxblocks::Int = 8) where {T<:PIPE_RA}
+function ra_open(cread, ::Type{T}, cache::BlockCache = BlockCache(),
+                 id::UInt32 = UInt32(0)) where {T<:PIPE_RA}
     magic = _ra_magic(T)
     haslevel = T === PipeLZ4RA
     n0 = length(magic) + haslevel + 1 + 1 + 4          # up to and including blocknum
@@ -350,8 +350,7 @@ function ra_open(cread, ::Type{T}; maxblocks::Int = 8) where {T<:PIPE_RA}
         throw(RecodeStreamError(
             "Unsupported random-access version $(version >> 4).$(version & 0x0f)"))
     end
-    return RA_Read{T}(cread, level, cmpstart, cmplen, rawstart,
-                      Dict{Int,Vector{UInt8}}(), Int[], max(1, maxblocks))
+    return RA_Read{T}(cread, level, cmpstart, cmplen, rawstart, cache, id)
 end
 
 function _decode_block(r::RA_Read{T}, k::Int) where {T}
@@ -362,24 +361,21 @@ function _decode_block(r::RA_Read{T}, k::Int) where {T}
     return block
 end
 
-# Decode (or fetch from the LRU cache) block `k` (1-based).
-function _cached_block!(r::RA_Read, k::Int)
-    i = findfirst(==(k), r.order)
-    if i === nothing
-        r.cache[k] = _decode_block(r, k)
-        length(r.order) >= r.maxblocks && delete!(r.cache, popfirst!(r.order))
-    else
-        deleteat!(r.order, i)
+"""
+The reader of the random-access stream `id` of a file, compressed by the pipe type
+`T`. It is kept, with the blocks it decodes, until the stream is changed.
+"""
+ra_reader(bc::BlockCollection, id::UInt32, ::Type{T}) where {T<:PIPE_RA} =
+    get!(bc.readers, id) do
+        ra_open((off, len) -> stream_bytes_range(bc, id, off, len), T, bc.cache, id)
     end
-    push!(r.order, k)
-    return r.cache[k]
-end
 
 """
     ra_read_range!(r::RA_Read, rawoff, rawlen) -> Vector{UInt8}
 
 Read `rawlen` decompressed bytes starting at raw offset `rawoff`, decoding only
-the blocks that intersect the range and serving cached blocks from the LRU.
+the blocks that intersect the range and are not in the cache. If the range is
+larger than the cache, the blocks that it covers in full are not put there.
 """
 function ra_read_range!(r::RA_Read, rawoff::Int64, rawlen::Int64)
     total = r.rawstart[end]
@@ -389,8 +385,10 @@ function ra_read_range!(r::RA_Read, rawoff::Int64, rawlen::Int64)
     done = 0
     k = searchsortedlast(r.rawstart, rawoff)           # the block containing rawoff
     while done < rawlen
-        block = _cached_block!(r, k)
         skip_n = Int(rawoff + done - r.rawstart[k])
+        covered = skip_n == 0 && rawoff + rawlen >= r.rawstart[k+1]
+        block = covered && rawlen > r.cache.limit ? _decode_block(r, k) :
+                cached_block!(j -> _decode_block(r, j), r.cache, r.id, k)
         take = min(length(block) - skip_n, Int(rawlen) - done)
         copyto!(out, done + 1, block, skip_n + 1, take)
         done += take

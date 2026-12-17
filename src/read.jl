@@ -134,16 +134,18 @@ _can_range_read(n::AbstractGDSArray) =
 
 """Number of bytes of the data of a node, before compression."""
 raw_size(n::AbstractGDSArray) =
-    n.pipe === nothing ? stream_size(n.blocks, n.data_id) : n.pipe.raw_size
+    n.pipe === nothing ? stream_size(n.blocks, n.data_id) :
+    n.pipe isa PIPE_RA ? last(ra_reader(n.blocks, n.data_id, typeof(n.pipe)).rawstart) :
+    n.pipe.raw_size
 
 """
 A function `(off, len) -> bytes` that reads the decompressed data of a node; for
-`_ra` compression, recently used blocks are cached between the calls.
+`_ra` compression, the blocks used last are kept in the cache of the file.
 """
 function raw_reader(n::AbstractGDSArray)
-    cread = (off, len) -> stream_bytes_range(n.blocks, n.data_id, off, len)
-    n.pipe === nothing && return cread
-    r = ra_open(cread, typeof(n.pipe))
+    n.pipe === nothing &&
+        return (off, len) -> stream_bytes_range(n.blocks, n.data_id, off, len)
+    r = ra_reader(n.blocks, n.data_id, typeof(n.pipe))
     return (off, len) -> ra_read_range!(r, Int64(off), Int64(len))
 end
 

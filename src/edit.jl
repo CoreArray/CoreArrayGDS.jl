@@ -247,15 +247,14 @@ end
 """
     unload_gdsn(node)
 
-Release the memory held for a node and its descendants.
-
-Data and decompression buffers are not kept between reads, so there is little to
-release: the table for the random access of strings, which is built again when
-needed, and the data of a node in write mode (see [`append_gdsn`](@ref)), which
-are discarded and leave the node empty.
+Release the memory held for a node and its descendants: decompressed blocks and
+the table for the random access of strings, which are read again when needed. The
+data of a node in write mode (see [`append_gdsn`](@ref)) are discarded, which leaves
+the node empty.
 """
 function unload_gdsn(obj::AbstractGDSObj)
     foreach(unload_gdsn, children(obj))
+    obj isa AbstractGDSObjPipe && drop_reader!(obj.blocks, obj.data_id)
     obj isa ANY_VLSTR && (obj.index = nothing)
     if obj isa AbstractGDSArray && obj.writer !== nothing
         set_changed!(set_data!(obj, Array{read_type(obj)}(undef, obj.dim...), _pipe_type(obj)))

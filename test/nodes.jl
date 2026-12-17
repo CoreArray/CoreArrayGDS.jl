@@ -230,6 +230,99 @@ end
     end
 end
 
+@testset "decompressed blocks are kept" begin
+    with_gds() do fn
+        a = Int32.(1:300_000)                                # 5 blocks of 256K
+        f = create_gds(fn)
+        add_gdsn(f, "a", a; compress="LZMA_RA")
+        add_gdsn(f, "b", a; compress="ZIP_RA")
+        add_gdsn(f, "s", string.(a); compress="LZ4_RA")
+        close_gds(f)
+        f = open_gds(fn)
+        n, cache = index_gdsn(f, "a"), f.blocks.cache
+        blocks() = sort([k for (id, k) in keys(cache.blocks) if id == n.data_id])
+        @test read_gdsn(n) == a && isempty(cache.blocks)     # not needed for all data
+        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
+        @test blocks() == [2]
+        kept = cache.blocks[(n.data_id, 2)].bytes
+        @test read_gdsn(n, [70_011], [10]) == 70_011:70_020
+        @test cache.blocks[(n.data_id, 2)].bytes === kept    # not decompressed again
+        x = read_gdsn(n, [70_001], [10]); x .= 0             # the caller has a copy
+        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
+        @test read_gdsn(index_gdsn(f, "b"), [1], [10]) == 1:10
+        @test read_gdsn(index_gdsn(f, "s"), [299_999], [2]) == ["299999", "300000"]
+        @test cache.size == sum(b -> length(b.bytes), values(cache.blocks))
+
+        # the blocks used last stay when there is no more space
+        unload_gdsn(root_gdsn(f))
+        @test isempty(cache.blocks) && cache.size == 0 && isempty(f.blocks.readers)
+        cache.limit = 2 * 256 * 1024
+        for start in (1, 70_001, 1, 140_001)                 # the blocks 1, 2, 1 and 3
+            @test read_gdsn(n, [start], [5]) == start:start+4
+        end
+        @test blocks() == [1, 3] && cache.size == cache.limit
+        # a range larger than the cache: just the blocks at both ends
+        @test read_gdsn(n, [2], [299_990]) == 2:299_991
+        @test blocks() == [1, 5] && cache.size <= cache.limit
+        cache.limit = 1                                      # one block is always kept
+        @test read_gdsn(n, [1], [100_000]) == 1:100_000
+        @test length(cache.blocks) == 1
+
+        close_gds(f)
+        @test isempty(cache.blocks) && isempty(f.blocks.readers)
+        @test_throws Exception read_gdsn(n, [1], [5])
+    end
+end
+
+@testset "kept blocks follow the data" begin
+    with_gds() do fn
+        a, b = Int32.(1:200_000), Int32.(200_000:-1:1)       # the same size
+        part(n, s=150_001) = read_gdsn(n, [s], [5])
+        for c in ("ZIP_RA", "LZMA_RA", "LZ4_RA")
+            f = create_gds(fn)
+            for x in ("x", "y"), (s, v) in ("int" => a, "string" => string.(a))
+                add_gdsn(f, x * s, v; storage=s, compress=c)
+            end
+            close_gds(f)
+            reopen(fn, false) do f
+                for (s, v, w) in (("int", a, b), ("string", string.(a), string.(b)))
+                    n = index_gdsn(f, "x" * s)
+                    @test part(n) == v[150_001:150_005]
+                    write_gdsn(n, w)
+                    @test part(n) == w[150_001:150_005]
+                    append_gdsn(n, v[1:5])
+                    @test part(n, 200_001) == v[1:5]
+                    for c2 in ("LZ4_RA", "", "ZIP", "LZMA_RA")
+                        compression_gdsn(n, c2)
+                        @test part(n, 199_999) == [w[199_999:200_000]; v[1:3]]
+                    end
+                    setdim_gdsn(n, [5, 40_001])
+                    @test read_gdsn(n, [1, 40_001], [5, 1]) == reshape(v[1:5], 5, 1)
+                    permdim_gdsn(n, [2, 1])
+                    @test read_gdsn(n, [40_001, 1], [1, 5]) == reshape(v[1:5], 1, 5)
+                    delete_gdsn(n)
+                    @test_throws Exception part(n)
+                    m = add_gdsn(f, "x" * s, v; storage=s, compress=c)     # in the freed space
+                    @test part(m) == v[150_001:150_005]
+                    assign_gdsn(index_gdsn(f, "y" * s), m)
+                    @test part(index_gdsn(f, "y" * s)) == v[150_001:150_005]
+                end
+            end
+            # a node in write mode is discarded, or completed and read
+            reopen(fn, false) do f
+                n = add_gdsn(f, "w", Int32[]; compress=c)
+                append_gdsn(n, a); readmode_gdsn(n)
+                @test part(n) == 150_001:150_005
+                n = add_gdsn(f, "v", Int32[]; compress=c)
+                append_gdsn(n, a); unload_gdsn(n)
+                @test isempty(read_gdsn(n))
+                append_gdsn(n, b); readmode_gdsn(n)
+                @test part(n) == b[150_001:150_005]
+            end
+        end
+    end
+end
+
 @testset "random-access streams of version 1.0" begin
     # written by old versions of gdsfmt: the index is in front of each block
     raw = rand(UInt8, 1000)

@@ -77,10 +77,9 @@ skipping unselected ones entirely — the equivalent of gdsfmt's `IterRDataEx`
 (select-while-reading). Selecting columns 1 and 5000 of a 100 MB matrix transfers
 only those two columns plus the directory (a few hundred KB), not the
 column-1-to-5000 bounding span. For `*_ra`-compressed nodes the selected slices
-are served by a single block reader that caches decoded blocks (LRU), so a block
-spanning several selected slices is decompressed only once — and a re-read of a
-slice is served from the cache without re-decoding (which gdsfmt's forward-only
-RA reader cannot do).
+are served by a block reader that keeps decoded blocks (LRU) until the file is
+closed, so a block spanning several selected slices, or several calls, is
+decompressed only once (which gdsfmt's forward-only RA reader cannot do).
 
 ### Variable-length types
 
