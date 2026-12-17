@@ -119,8 +119,8 @@ read_gdsn(m, [2, 1], [-1, -1])   # from (2,1) to the end
 `readex_gdsn` (the equivalent of R's `readex.gdsn`) reads a *per-dimension
 selection* — one selector per dimension, each a `Bool` mask, a vector of indices,
 or `nothing` for "all". For fixed-width or run-length encoded elements
-(uncompressed or `*_ra`) it reads only the *selected* slices (skipping unselected ones, like gdsfmt's
-`IterRDataEx`); for other nodes it reads the bounding region and selects in
+(uncompressed or `*_ra`) it reads only the *selected* parts and skips large unselected ones, like
+gdsfmt's `IterRDataEx`; for other nodes it reads the bounding region and selects in
 memory:
 
 ```julia

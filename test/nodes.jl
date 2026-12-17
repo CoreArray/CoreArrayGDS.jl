@@ -275,6 +275,54 @@ end
     end
 end
 
+@testset "selections" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        rng = MersenneTwister(2)
+        dims = [(600_000,), (3, 200_000), (200_000, 3), (2, 700, 400), (2, 9000, 5, 4)]
+        for d in dims, (s, c) in (("bit2", "LZMA_RA"), ("int32", ""), ("int24", "LZ4_RA"),
+                                  ("rle.int32", "ZIP_RA"), ("fstring", ""), ("int16", "ZIP"))
+            v = reshape([(i * 7919) % 1009 % (s == "bit2" ? 4 : 1009) for i in 1:prod(d)], d)
+            s == "fstring" && (v = string.(v))
+            n = add_gdsn(f, join((s, d...), "_"), v; storage=s, compress=c)
+            all_of(x) = 1:x
+            some(x) = sort(rand(rng, 1:x, min(x, 50)))       # far from each other if x is large
+            dense(x) = [i for i in 1:x if rand(rng, 1:3) > 1 || i == x]
+            near(x) = sort(rand(rng, max(1, x - 2000):x, 30))
+            any_order(x) = rand(rng, 1:x, min(x, 40))
+            back(x) = x:-1:max(1, x - 3000)
+            for k in 1:12
+                sel = k == 1 ? map(some, d) : k == 2 ? map(any_order, d) : k == 3 ? map(near, d) :
+                    map(x -> rand(rng, (all_of, some, dense, near, any_order, back))(x), d)
+                prod(length, sel) > 2_000_000 && (sel = map(some, d))
+                @test readex_gdsn(n, sel) == v[sel...]
+            end
+            @test readex_gdsn(n, map(x -> trues(x), d)) == v
+            @test size(readex_gdsn(n, map(x -> falses(x), d))) == map(x -> 0, d)
+        end
+
+        # the ranges read for a selection
+        n = index_gdsn(f, "bit2_2_700_400")
+        function ranges(n, idx...)
+            got = UnitRange{Int}[]
+            span = CoreArrayGDS.span_reader(n)
+            x = CoreArrayGDS.read_selected(n, [collect(Int, i) for i in idx],
+                (e0, m) -> (push!(got, e0+1:e0+m); span(e0, m)))
+            return x == read_gdsn(n)[idx...] ? got : nothing
+        end
+        r = ranges(n, 1:2, 1:10:700, 1:400)                  # samples: several variants at once
+        @test length(r) <= 4 && maximum(length, r) <= CoreArrayGDS.READ_SPAN
+        @test ranges(n, 1:2, [5], [1, 400]) == [9:10, 9+399*1400:10+399*1400]
+        @test ranges(n, 1:2, 1:700, [3, 4, 7]) == [2801:5600, 8401:9800]
+        @test ranges(n, 1:2, 1:700, [7, 4, 3]) == [8401:9800, 2801:5600]
+        n = index_gdsn(f, "int32_600000")
+        @test ranges(n, [1, 600_000, 2, 599_000]) == [1:1, 600_000:600_000, 2:2, 599_000:599_000]
+        @test ranges(n, [10, 5, 900]) == [5:900]
+        @test ranges(n, 1:2:600_000) |> x -> length(x) == 3 && sum(length, x) <= 600_000
+        close_gds(f)
+    end
+end
+
 @testset "decompressed blocks are kept" begin
     with_gds() do fn
         a = Int32.(1:300_000)                                # 5 blocks of 256K

@@ -53,6 +53,7 @@ function readex_gdsn(obj::AbstractGDSObj, sel)
     isempty(obj.dim) && return read_gdsn(obj)
     idx = normalize_sel(sel, obj.dim)
     any(isempty, idx) && return Array{read_type(obj)}(undef, length.(idx)...)
+    all(_is_range, idx) && return read_block(obj, [first(i):last(i) for i in idx])
     _can_range_read(obj) && return read_selected(obj, idx, span_reader(obj))
     # otherwise read the bounding box and select within it
     box = UnitRange{Int}[minimum(i):maximum(i) for i in idx]
@@ -84,6 +85,9 @@ function normalize_sel(sel, dim::Vector{Int})
         "readex_gdsn: `sel` must have one selector per dimension ($(length(dim)))"))
     return Vector{Int}[_sel_indices(s, d) for (s, d) in zip(sels, dim)]
 end
+
+# Whether the indices are a range without gaps
+_is_range(i::Vector{Int}) = all(k -> i[k] == i[1] + k - 1, eachindex(i))
 
 _sel_indices(::Union{Nothing,Colon}, d::Int) = collect(1:d)
 function _sel_indices(s::AbstractVector{Bool}, d::Int)
@@ -171,20 +175,70 @@ function span_reader(n::ANY_FIXED)
     end
 end
 
-# Read a Cartesian selection by fetching, for each selected combination of the
-# outer (slow) dimensions, just the span of the first dimension, which is
-# contiguous. Unselected outer slices are never read (gdsfmt: IterRDataEx).
+# A separate read takes about as long as decoding this many elements: what is
+# between two selected parts is read as well if it is not more.
+const READ_GAP = 1024
+# Parts are read together up to this many elements, to limit the memory
+const READ_SPAN = 1 << 18
+
+# Read a Cartesian selection. Selected elements that are close to each other are read
+# at once, but large parts that are not selected are never read (gdsfmt: IterRDataEx).
 function read_selected(n::AbstractGDSArray, idx::Vector{Vector{Int}}, span)
     stride = cumprod([1; n.dim[1:end-1]])
-    lo, hi = extrema(idx[1])
-    pos = idx[1] .- (lo - 1)                                # positions within the span
+    # the selection in the first k dimensions is read at once, from `len` elements
+    k, len = 0, 1
+    while k < length(idx) - 1
+        lo, hi = extrema(idx[k+1])
+        next = len + (hi - lo) * stride[k+1]
+        next <= length(idx[k+1]) * (len + READ_GAP) || break
+        k, len = k + 1, next
+    end
+    pos = _offsets(idx[1:k], stride[1:k])
+    lo = minimum(pos)
+    inner = _offsets(idx[k+1:end-1], stride[k+1:end-1]) .+ lo
     out = Array{read_type(n)}(undef, length.(idx)...)
-    for J in CartesianIndices(Tuple(length.(idx[2:end])))
-        base = lo - 1
-        for k in 2:length(idx)
-            base += (idx[k][J[k-1]] - 1) * stride[k]
+    _read_selected!(vec(out), span, pos .- (lo - 1), len, inner, idx[end], stride[end])
+    return out
+end
+
+# Offsets (from 0) of the selected elements, the first dimension varying fastest
+function _offsets(idx::Vector{Vector{Int}}, stride::Vector{Int})
+    out = [0]
+    for (sel, s) in zip(idx, stride)
+        out = [o + (i - 1) * s for i in sel for o in out]
+    end
+    return out
+end
+
+# Read a part for each of `inner` and `outer`, which starts at the element
+# `inner[.] + (outer[.] - 1) * step`: it has `len` elements, and those at the positions
+# `pos` in it are wanted.
+function _read_selected!(out::Vector{T}, span, pos::Vector{Int}, len::Int,
+                         inner::Vector{Int}, outer::Vector{Int}, step::Int) where {T}
+    function part(number)
+        n_outer, n_inner = divrem(number - 1, length(inner))
+        return inner[n_inner+1] + (outer[n_outer+1] - 1) * step
+    end
+    total = length(inner) * length(outer)
+    i = 1
+    while i <= total
+        lo = hi = part(i)                       # the first and last start, in any order
+        j = i                                   # the parts i to j are read at once
+        while j < total
+            next = part(j + 1)
+            lo - len - READ_GAP <= next <= hi + len + READ_GAP || break
+            max(hi, next) - min(lo, next) + len <= READ_SPAN || break
+            lo, hi = min(lo, next), max(hi, next)
+            j += 1
         end
-        out[:, J] = view(span(base, hi - lo + 1), pos)
+        data = span(lo, hi - lo + len)::Vector{T}
+        for l in i:j
+            off, o = part(l) - lo, (l - 1) * length(pos)
+            for p in eachindex(pos)
+                out[o+p] = data[off+pos[p]]
+            end
+        end
+        i = j + 1
     end
     return out
 end

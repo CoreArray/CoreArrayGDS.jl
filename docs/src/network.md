@@ -72,9 +72,10 @@ read and decoding resumes at the in-byte bit offset, so a single-sample column o
 a `dBit2` genotype matrix is read without touching the rest of the matrix.
 
 [`readex_gdsn`](@ref) (a per-dimension Cartesian selection) goes further on these
-fixed-per-element nodes: it reads only the **selected** slices of the outer dimensions,
-skipping unselected ones entirely — the equivalent of gdsfmt's `IterRDataEx`
-(select-while-reading). Selecting columns 1 and 5000 of a 100 MB matrix transfers
+fixed-per-element nodes: it reads only the **selected** parts of the array, the
+equivalent of gdsfmt's `IterRDataEx` (select-while-reading). Parts that are at most
+about 1000 elements apart are read at once, as a read of their own would take longer
+than decoding what is between them. Selecting columns 1 and 5000 of a 100 MB matrix transfers
 only those two columns plus the directory (a few hundred KB), not the
 column-1-to-5000 bounding span. For `*_ra`-compressed nodes the selected slices
 are served by a block reader that keeps decoded blocks (LRU) until the file is
