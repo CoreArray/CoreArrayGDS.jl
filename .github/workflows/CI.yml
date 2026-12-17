@@ -28,12 +28,15 @@ jobs:
         threads:
           - '1'
         include:
-          # also exercise the parallel paths (clusterapply_gdsn, locks) and macOS
+          # also exercise the parallel paths (clusterapply_gdsn, locks), macOS and Windows
           - version: '1'
             os: ubuntu-latest
             threads: '4'
           - version: '1'
             os: macOS-latest
+            threads: '1'
+          - version: '1'
+            os: windows-latest
             threads: '1'
     steps:
       - uses: actions/checkout@v4
