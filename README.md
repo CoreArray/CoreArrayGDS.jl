@@ -12,7 +12,7 @@ library** itself.
 v0.2, renamed from `jugds` in Dec 2026 (v0.1 was `jugds`, an interface to the
 CoreArray C++ library)
 
-It reads and writes dense numeric arrays, all UTF-8/16/32 string variants,
+It reads and writes dense numeric arrays, UTF-8 strings,
 sub-byte bit-packed integers, quantized reals, sparse and run-length encoded arrays
 and variable-length integers, supports `ZIP`/`LZMA`/`LZ4` compression including the
 random-access `*_ra` block format, and edits files in place. Data are read by seeking, so it

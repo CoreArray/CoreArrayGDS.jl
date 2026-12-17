@@ -19,9 +19,9 @@ and data is compressed with random access.
 
 ## Features
 
-- **Read** dense numeric arrays, the nine UTF-8/16/32 string
-  variants, sub-byte bit-packed integers, quantized reals, sparse and run-length
-  encoded arrays and variable-length integers — see [Storage Types & Compression](@ref).
+- **Read** dense numeric arrays, UTF-8 strings, sub-byte bit-packed integers,
+  quantized reals, sparse and run-length encoded arrays and variable-length
+  integers — see [Storage Types & Compression](@ref).
 - **Write** GDS files with the same storage classes and compression
   (`ZIP`, `LZMA`, `LZ4` and the random-access `ZIP_RA`, `LZMA_RA`, `LZ4_RA`).
 - **Edit in place**: add, delete, rename nodes and attributes incrementally.
