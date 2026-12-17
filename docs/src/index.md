@@ -1,8 +1,8 @@
-# jugds.jl
+# CoreArrayGDS.jl
 
 *Pure-Julia reader and writer for CoreArray Genomic Data Structure (GDS) files.*
 
-jugds.jl is a from-scratch, pure-Julia implementation of the
+CoreArrayGDS.jl is a from-scratch, pure-Julia implementation of the
 [CoreArray GDS](https://github.com/zhengxwen/gdsfmt) file format — the storage
 format behind the R/Bioconductor packages **gdsfmt**, **SNPRelate** and
 **SeqArray**. It has **no dependency on the CoreArray C++ library**: the binary
@@ -28,20 +28,20 @@ and data is compressed with random access.
 - **Edit in place**: add, delete, rename nodes and attributes incrementally.
 - **Memory-bounded** for reading, editing and defragmenting — works on files of
   hundreds of gigabytes (see [Large Files & Memory](@ref)).
-- **Round-trips with R**: files written or edited by jugds are read by R's
+- **Round-trips with R**: files written or edited by CoreArrayGDS are read by R's
   `gdsfmt`, and vice versa (see [Interoperability with R](@ref)).
 
 ## Installation
 
 ```julia
 import Pkg
-Pkg.add(url="https://github.com/CoreArray/jugds.jl.git")
+Pkg.add(url="https://github.com/CoreArray/CoreArrayGDS.jl.git")
 ```
 
 ## Quick start
 
 ```julia
-using jugds
+using CoreArrayGDS
 
 # write a file
 f = create_gds("example.gds")

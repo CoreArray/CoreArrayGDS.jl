@@ -1,6 +1,6 @@
 # Network GDS files: open a .gds directly from a URL via HTTP range requests,
 # fetching only the bytes that are read — never downloading the whole file. This
-# is the jugds analogue of gdsfmt's CdCallbackStream / gdscloud: because jugds is
+# is the analogue of gdsfmt's CdCallbackStream / gdscloud: because CoreArrayGDS is
 # already seek-based, a URL-backed seekable IO is all that's needed.
 #
 # Built-in handlers cover http:// and https:// (which also serve presigned

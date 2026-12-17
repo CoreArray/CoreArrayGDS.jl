@@ -1,13 +1,13 @@
 using Documenter
-using jugds
+using CoreArrayGDS
 
 makedocs(
-    sitename = "jugds.jl",
-    authors = "jugds.jl contributors",
-    modules = [jugds],
+    sitename = "CoreArrayGDS.jl",
+    authors = "CoreArrayGDS.jl contributors",
+    modules = [CoreArrayGDS],
     format = Documenter.HTML(
         prettyurls = get(ENV, "CI", nothing) == "true",
-        canonical = "https://CoreArray.github.io/jugds.jl",
+        canonical = "https://CoreArray.github.io/CoreArrayGDS.jl",
     ),
     pages = [
         "Home" => "index.md",
@@ -22,7 +22,7 @@ makedocs(
 )
 
 deploydocs(
-    repo = "github.com/CoreArray/jugds.jl",
+    repo = "github.com/CoreArray/CoreArrayGDS.jl",
     devbranch = "master",
     push_preview = true,
 )

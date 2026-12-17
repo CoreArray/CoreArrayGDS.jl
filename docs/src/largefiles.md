@@ -1,7 +1,7 @@
 # Large Files & Memory
 
 GDS files are often much larger than RAM — whole-genome variant call sets can
-reach hundreds of gigabytes. The amount of memory jugds uses depends on how much
+reach hundreds of gigabytes. The amount of memory CoreArrayGDS uses depends on how much
 data you touch, not on the size of the file.
 
 ## Reading

@@ -29,7 +29,7 @@ function diagnosis_gds(filename::AbstractString)
     end
 end
 
-"""Configuration of the jugds GDS system (cores, compressors, versions)."""
+"""Configuration of the CoreArrayGDS GDS system (cores, compressors, versions)."""
 system_gds() = (
     num_logical_core   = Sys.CPU_THREADS,
     compression_method = ["ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4_RA"],

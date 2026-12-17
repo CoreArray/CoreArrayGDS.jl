@@ -1,7 +1,7 @@
 # API Reference
 
 ```@meta
-CurrentModule = jugds
+CurrentModule = CoreArrayGDS
 ```
 
 ## Types

@@ -1,5 +1,5 @@
 """
-    jugds
+    CoreArrayGDS
 
 Reading and writing CoreArray Genomic Data Structure (GDS) files in pure Julia,
 the file format of the R/Bioconductor packages `gdsfmt`, SNPRelate and SeqArray.
@@ -10,7 +10,7 @@ folders such as [`GDSFolder`](@ref) and arrays such as [`GDSArray`](@ref). The
 functions are named after those of gdsfmt, e.g. [`read_gdsn`](@ref) for
 `read.gdsn`.
 """
-module jugds
+module CoreArrayGDS
 
 # types: files and nodes, after the classes of the CoreArray library
 export GDSFile, AbstractGDSObj, AbstractGDSObjPipe,

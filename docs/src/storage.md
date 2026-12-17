@@ -3,7 +3,7 @@
 ## Storage types
 
 The on-disk *storage class* of an array node determines how its elements are
-encoded. By default jugds infers it from the Julia `eltype`, but you can request
+encoded. By default CoreArrayGDS infers it from the Julia `eltype`, but you can request
 a specific class with the `storage=` argument to [`add_gdsn`](@ref). The
 `storage=` value is the gdsfmt-style alias (left column).
 

@@ -1,4 +1,4 @@
-using jugds
+using CoreArrayGDS
 using Test
 import Sockets
 
@@ -14,21 +14,21 @@ function maybe_generate_gds()
     run(`$rscript $gen $GDSFN`)
 end
 
-@testset "jugds" begin
+@testset "CoreArrayGDS" begin
 
     @testset "low-level codecs" begin
         # packed varint round-trip via the reader against hand-built bytes
         # 300 = 0b100101100 -> packed: 0xAC 0x02
-        @test jugds.read_packed_u32(IOBuffer(UInt8[0xAC, 0x02])) == 0x012c
-        @test jugds.read_packed_u16(IOBuffer(UInt8[0x7f])) == 0x7f
-        @test jugds.read_packed_u64(IOBuffer(UInt8[0x80, 0x01])) == 128
+        @test CoreArrayGDS.read_packed_u32(IOBuffer(UInt8[0xAC, 0x02])) == 0x012c
+        @test CoreArrayGDS.read_packed_u16(IOBuffer(UInt8[0x7f])) == 0x7f
+        @test CoreArrayGDS.read_packed_u64(IOBuffer(UInt8[0x80, 0x01])) == 128
         # 6-byte TdGDSPos little-endian
-        @test jugds.read_gdspos(IOBuffer(UInt8[1,0,0,0,0,0])) == 1
-        @test jugds.read_gdspos(IOBuffer(UInt8[0,1,0,0,0,0])) == 256
+        @test CoreArrayGDS.read_gdspos(IOBuffer(UInt8[1,0,0,0,0,0])) == 1
+        @test CoreArrayGDS.read_gdspos(IOBuffer(UInt8[0,1,0,0,0,0])) == 256
         # property-name 6-bit decoding: length=3, "ABc"
         # build bits LSB-first: len=3 (6 bits), then 'A'=12,'B'=13,'c'=38+2=40
-        br = jugds.BitReader(IOBuffer(UInt8[0b00_000011]))  # not a full message; tested below via file
-        @test jugds.read_bits(br, 6) == 3
+        br = CoreArrayGDS.BitReader(IOBuffer(UInt8[0b00_000011]))  # not a full message; tested below via file
+        @test CoreArrayGDS.read_bits(br, 6) == 3
     end
 
     @testset "open & navigate" begin
@@ -504,12 +504,12 @@ end
             # a block shared by several selected slices must decode only once: count
             # the reads made after ra_open (each = one cread of a whole block).
             n = index_gdsn(f, "zip")
-            raw = jugds.stream_bytes(n.blocks, n.data_id)
+            raw = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
             cnt = Ref(0)
-            r = jugds.ra_open((off, len) -> (cnt[] += 1; raw[Int(off)+1:Int(off)+Int(len)]), jugds.PipeZRA)
+            r = CoreArrayGDS.ra_open((off, len) -> (cnt[] += 1; raw[Int(off)+1:Int(off)+Int(len)]), CoreArrayGDS.PipeZRA)
             cnt[] = 0
             for c in 1:5                                  # 5 adjacent columns, one 256K block
-                jugds.ra_read_range!(r, Int64((c-1)*300*4), Int64(300*4))
+                CoreArrayGDS.ra_read_range!(r, Int64((c-1)*300*4), Int64(300*4))
             end
             @test cnt[] == 1                              # exactly one block decoded
             close_gds(f)
@@ -659,7 +659,7 @@ end
     @testset "specialized bit unpackers (dBit1/2/4, dSBit2/4) vs reference" begin
         # brute-force bit-by-bit reference (LSB-first, optional sign extension)
         ref_decode = function (raw, total, nbit, signed, off)
-            T = jugds.bit_elem_type(nbit, signed)
+            T = CoreArrayGDS.bit_elem_type(nbit, signed)
             out = Vector{T}(undef, total)
             for i in 0:total-1
                 v = 0
@@ -679,7 +679,7 @@ end
             maxtot = (length(raw)*8 - off) ÷ nbit
             for total in unique([0,1,2,3,4,5,7,8,9,15,16,17, maxtot-1, maxtot])
                 total < 0 && continue
-                @test jugds.decode_bitpack(raw, total, nbit, signed; bit_offset=off) ==
+                @test CoreArrayGDS.decode_bitpack(raw, total, nbit, signed; bit_offset=off) ==
                       ref_decode(raw, total, nbit, signed, off)
             end
         end
@@ -835,7 +835,7 @@ end
             close_gds(f)
 
             # custom URL-handler registry (e.g. an s3:// scheme) maps to the server
-            register_url_handler("s3test", u -> jugds.CloudStream(url))
+            register_url_handler("s3test", u -> CoreArrayGDS.CloudStream(url))
             f2 = open_gds("s3test://bucket/file.gds")
             @test read_gdsn(index_gdsn(f2, "vec")) == Int32[10, 20, 30, 40]
             close_gds(f2)

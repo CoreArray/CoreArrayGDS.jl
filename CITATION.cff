@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: >-
-  jugds.jl implements the GDS format of the gdsfmt package. If you use it in
+  CoreArrayGDS.jl implements the GDS format of the gdsfmt package. If you use it in
   published work, please cite the gdsfmt paper listed under preferred-citation.
-title: "jugds.jl: a pure-Julia reader and writer for CoreArray GDS files"
+title: "CoreArrayGDS.jl: a pure-Julia reader and writer for CoreArray GDS files"
 abstract: >-
   A pure-Julia implementation of the CoreArray Genomic Data Structure (GDS) file
   format behind the R/Bioconductor gdsfmt, SNPRelate and SeqArray packages, with
@@ -17,8 +17,8 @@ authors:
     orcid: "https://orcid.org/0000-0002-1390-0708"
 version: "0.2.0"
 license: LGPL-3.0-only
-repository-code: "https://github.com/CoreArray/jugds.jl"
-url: "https://github.com/CoreArray/jugds.jl"
+repository-code: "https://github.com/CoreArray/CoreArrayGDS.jl"
+url: "https://github.com/CoreArray/CoreArrayGDS.jl"
 keywords:
   - GDS
   - CoreArray

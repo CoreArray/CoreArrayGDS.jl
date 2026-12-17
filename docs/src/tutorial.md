@@ -37,7 +37,7 @@ with `addfolder_gdsn`, and finish with `close_gds`, which serialises the file to
 disk.
 
 ```julia
-using jugds
+using CoreArrayGDS
 
 f = create_gds("demo.gds")
 
@@ -89,7 +89,7 @@ d.encoder     # ""        (compression method, e.g. "LZMA_ra", empty if uncompre
 d.compress    # ""        (... with its options, e.g. "LZMA_RA.def:256K")
 d.cpratio     # compression ratio, NaN if uncompressed
 d.size        # 48        (bytes used in the file)
-d.good        # whether jugds can read this node
+d.good        # whether CoreArrayGDS can read this node
 ```
 
 ## Reading data

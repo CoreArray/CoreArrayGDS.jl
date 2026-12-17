@@ -18,13 +18,13 @@ end
         "dRleReal32", "dRleReal64", "dRleStr8",
         ["d$(k)Str$b" for k in ("F", "V", "") for b in (8, 16, 32)]...]
     @test length(classes) == 84
-    @test Set(classes) == Set(keys(jugds.CLASS_TYPES))
-    @test all(T -> T <: AbstractGDSArray && isconcretetype(T), values(jugds.CLASS_TYPES))
-    @test jugds.CLASS_TYPES["dBit2"] === GDSUnsignedBit{2}
-    @test jugds.CLASS_TYPES["dBit8"] === GDSArray{UInt8}
-    @test jugds.CLASS_TYPES["dSBit24"] === jugds.CLASS_TYPES["dInt24"] === GDSArray{jugds.Int24}
-    @test jugds.CLASS_TYPES["dPackedReal16U"] === GDSPackedReal{UInt16}
-    st(s) = jugds.storage_type(Int[], s)
+    @test Set(classes) == Set(keys(CoreArrayGDS.CLASS_TYPES))
+    @test all(T -> T <: AbstractGDSArray && isconcretetype(T), values(CoreArrayGDS.CLASS_TYPES))
+    @test CoreArrayGDS.CLASS_TYPES["dBit2"] === GDSUnsignedBit{2}
+    @test CoreArrayGDS.CLASS_TYPES["dBit8"] === GDSArray{UInt8}
+    @test CoreArrayGDS.CLASS_TYPES["dSBit24"] === CoreArrayGDS.CLASS_TYPES["dInt24"] === GDSArray{CoreArrayGDS.Int24}
+    @test CoreArrayGDS.CLASS_TYPES["dPackedReal16U"] === GDSPackedReal{UInt16}
+    st(s) = CoreArrayGDS.storage_type(Int[], s)
     @test st("") === GDSArray{Int64}
     @test st("Float") === GDSArray{Float32}                  # as in gdsfmt
     @test st("sp.real") === GDSSpArray{Float64}
@@ -75,9 +75,9 @@ end
         f = create_gds(fn)
         addfile_gdsn(f, "file", payload; compress="ZIP")
         root = root_gdsn(f)
-        jugds._insert!(root, GDSVirtualFolder(; name="link", filename="other.gds",
-            flag=jugds.FLAG_TYPE_VIRTUAL_FOLDER, blocks=f.blocks))
-        jugds._insert!(root, GDSLabel(; name="label", flag=jugds.FLAG_TYPE_LABEL, blocks=f.blocks))
+        CoreArrayGDS._insert!(root, GDSVirtualFolder(; name="link", filename="other.gds",
+            flag=CoreArrayGDS.FLAG_TYPE_VIRTUAL_FOLDER, blocks=f.blocks))
+        CoreArrayGDS._insert!(root, GDSLabel(; name="label", flag=CoreArrayGDS.FLAG_TYPE_LABEL, blocks=f.blocks))
         close_gds(f)
         reopen(fn, false) do f
             for name in ("file", "link", "label")
@@ -234,15 +234,15 @@ end
     # written by old versions of gdsfmt: the index is in front of each block
     raw = rand(UInt8, 1000)
     io = IOBuffer()
-    write(io, jugds._ra_magic(jugds.PipeZRA), 0x10, Int8(4), htol(Int32(3)))
+    write(io, CoreArrayGDS._ra_magic(CoreArrayGDS.PipeZRA), 0x10, Int8(4), htol(Int32(3)))
     for r in (1:400, 401:800, 801:1000)
-        block = jugds._ra_encode(jugds.PipeZRA, raw[r])
-        jugds.write_u16(io, length(block) + 7); write(io, 0x00, htol(UInt32(length(r))), block)
+        block = CoreArrayGDS._ra_encode(CoreArrayGDS.PipeZRA, raw[r])
+        CoreArrayGDS.write_u16(io, length(block) + 7); write(io, 0x00, htol(UInt32(length(r))), block)
     end
     bytes = take!(io)
-    r = jugds.ra_open((off, len) -> bytes[off+1:off+len], jugds.PipeZRA)
-    @test jugds.ra_read_range!(r, 350, 500) == raw[351:850]
-    @test jugds.decompress(jugds.PipeZRA(1000, length(bytes), 2, 4), bytes) == raw
+    r = CoreArrayGDS.ra_open((off, len) -> bytes[off+1:off+len], CoreArrayGDS.PipeZRA)
+    @test CoreArrayGDS.ra_read_range!(r, 350, 500) == raw[351:850]
+    @test CoreArrayGDS.decompress(CoreArrayGDS.PipeZRA(1000, length(bytes), 2, 4), bytes) == raw
 end
 
 @testset "nodes of unknown type" begin
@@ -252,8 +252,8 @@ end
         close_gds(f)
         # pretend that the class of "x" comes from a newer version
         bytes = read(fn)
-        name = take!((io = IOBuffer(); jugds.write_classname(io, "dInt64"); io))
-        other = take!((io = IOBuffer(); jugds.write_classname(io, "dNew64"); io))
+        name = take!((io = IOBuffer(); CoreArrayGDS.write_classname(io, "dInt64"); io))
+        other = take!((io = IOBuffer(); CoreArrayGDS.write_classname(io, "dNew64"); io))
         i = first(findfirst(name, bytes))
         bytes[i:i+length(name)-1] = other
         write(fn, bytes)

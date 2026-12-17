@@ -1,5 +1,5 @@
-name = "jugds"
-uuid = "6a2db74c-42a8-4442-9336-9d82e1af24c3"
+name = "CoreArrayGDS"
+uuid = "185baf19-c7d7-462d-9c95-f78eef8491d0"
 authors = ["Xiuwen Zheng <zhengx@u.washington.edu>"]
 version = "0.2.0"
 

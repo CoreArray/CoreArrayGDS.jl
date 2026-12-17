@@ -2,11 +2,11 @@
 # format: files written or edited by one side are checked by the other.
 #
 # They need Rscript and gdsfmt, and are skipped without them unless the
-# environment variable JUGDS_CROSSTEST is "true" (as in CI).
+# environment variable COREARRAYGDS_CROSSTEST is "true" (as in CI).
 
 module CrossTest
 
-using jugds, Test
+using CoreArrayGDS, Test
 
 const DIR = joinpath(@__DIR__, "crosstest")
 const N = 70000
@@ -121,7 +121,7 @@ function describe_like_r(dir, fn)
     end
     r = readlines(joinpath(dir, "tree.txt"))
     @test readlines(IOBuffer(sprint(io -> show(io, f; all=true))))[2:end] == r[2:end]
-    @test endswith(r[1], string(basename(fn), " (", jugds._size_text(filesize(joinpath(dir, fn))), ")"))
+    @test endswith(r[1], string(basename(fn), " (", CoreArrayGDS._size_text(filesize(joinpath(dir, fn))), ")"))
     close_gds(f)
 end
 
@@ -216,7 +216,7 @@ end
 
 function run()
     if !have_gdsfmt()
-        get(ENV, "JUGDS_CROSSTEST", "") == "true" &&
+        get(ENV, "COREARRAYGDS_CROSSTEST", "") == "true" &&
             error("The cross-tests need Rscript and the R package gdsfmt")
         @info "Cross-tests skipped: Rscript or the R package gdsfmt is not installed"
         return

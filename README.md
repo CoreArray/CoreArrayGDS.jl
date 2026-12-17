@@ -1,12 +1,15 @@
-# jugds.jl
+# CoreArrayGDS.jl
 
-[![CI](https://github.com/CoreArray/jugds.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/CoreArray/jugds.jl/actions/workflows/CI.yml)
-[![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://CoreArray.github.io/jugds.jl)
+[![CI](https://github.com/CoreArray/CoreArrayGDS.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/CoreArray/CoreArrayGDS.jl/actions/workflows/CI.yml)
+[![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://CoreArray.github.io/CoreArrayGDS.jl)
 
 Pure-Julia **reader and writer** for **CoreArray Genomic Data Structure (GDS)**
 files — a from-scratch implementation of the file format behind the
 R/Bioconductor [`gdsfmt`](https://github.com/zhengxwen/gdsfmt) / SNPRelate /
 SeqArray packages, with **no dependency on the CoreArray C++ library**.
+
+v0.2, renamed from `jugds` in Dec 2026 (v0.1 was `jugds`, an interface to the
+CoreArray C++ library)
 
 It reads and writes dense numeric arrays, all UTF-8/16/32 string variants,
 sub-byte bit-packed integers, quantized reals, sparse arrays and variable-length
@@ -23,7 +26,7 @@ works on GDS files of hundreds of gigabytes. The tests exchange files with R's
 
 ```julia
 import Pkg
-Pkg.add(url="https://github.com/CoreArray/jugds.jl.git")
+Pkg.add(url="https://github.com/CoreArray/CoreArrayGDS.jl.git")
 ```
 
 It requires Julia >= 1.10, and no C/C++ compiler.
@@ -31,7 +34,7 @@ It requires Julia >= 1.10, and no C/C++ compiler.
 ## Usage
 
 ```julia
-using jugds
+using CoreArrayGDS
 
 f = open_gds("data.gds")
 
@@ -56,11 +59,11 @@ of the CoreArray C++ library, with `GDS` in place of the `Cd` prefix.
 A file is displayed as in R:
 
 ```julia
-f = open_gds(joinpath(pkgdir(jugds), "demo", "data", "ceu_exon.gds"))
+f = open_gds(joinpath(pkgdir(CoreArrayGDS), "demo", "data", "ceu_exon.gds"))
 ```
 
 ```
-File: jugds/demo/data/ceu_exon.gds (32.5K)
+File: CoreArrayGDS/demo/data/ceu_exon.gds (32.5K)
 +    [  ] *
 |--+ description   [  ] *
 |--+ sample.id   { Str8 90 LZMA_ra(35.8%), 258B } *
@@ -126,7 +129,7 @@ memory (>100 GB). Adding a node writes its data and namespace as new block
 streams (reusing freed space or appending at EOF) and rewrites only the parent
 folder's directory; the rest of the file is untouched. `delete_gdsn` frees a
 node's blocks for reuse. Files round-trip in both directions — R `gdsfmt` reads
-jugds edits and vice versa. `cleanup_gds` defragments the file (dropping freed
+CoreArrayGDS edits and vice versa. `cleanup_gds` defragments the file (dropping freed
 space), streaming each stream old→new in 1 MiB chunks so it too stays
 memory-flat regardless of file size.
 
@@ -155,7 +158,7 @@ files of one side with the other. These tests run if R and gdsfmt are installed.
 
 > Note: while validating, a genuine **gdsfmt bug** surfaced — reading a *1-D*
 > sparse node (`sp.int32`/`sp.real64`) via R's `read.gdsn` returns only the
-> first non-zero element (2-D sparse is fine). jugds reads 1-D sparse correctly.
+> first non-zero element (2-D sparse is fine). CoreArrayGDS reads 1-D sparse correctly.
 
 ## Not yet supported
 
@@ -178,7 +181,7 @@ Zheng X, Gogarten S, Lawrence M, Stilp A, Conomos M, Weir BS, Laurie C, Levine D
 GNU **LGPL-3** — see [`LICENSE`](LICENSE) (LGPL-3 text + attribution) and
 [`COPYING`](COPYING) (the GPL-3 text it builds on).
 
-Copyright © 2015–2026 Xiuwen Zheng. jugds.jl is a pure-Julia port, by the
+Copyright © 2015–2026 Xiuwen Zheng. CoreArrayGDS.jl is a pure-Julia port, by the
 original author, of the GDS file-format layer of the
 [`gdsfmt`](https://github.com/zhengxwen/gdsfmt) / CoreArray C++ library, released
 under the same license as that work.

@@ -1,19 +1,19 @@
-jugds.jl — a pure-Julia reader and writer for CoreArray Genomic Data Structure
+CoreArrayGDS.jl — a pure-Julia reader and writer for CoreArray Genomic Data Structure
 (GDS) files.
 
 Copyright (C) 2015-2026  Xiuwen Zheng <zhengx@u.washington.edu>
 ORCID: https://orcid.org/0000-0002-1390-0708
 
-jugds.jl is a pure-Julia port, by the original author, of the GDS file-format
+CoreArrayGDS.jl is a pure-Julia port, by the original author, of the GDS file-format
 layer of the R/Bioconductor "gdsfmt" package and its CoreArray C++ library
 (https://github.com/zhengxwen/gdsfmt). It is released under the same license as
 those works, the GNU Lesser General Public License, version 3.
 
-jugds.jl is free software: you can redistribute it and/or modify it under the
+CoreArrayGDS.jl is free software: you can redistribute it and/or modify it under the
 terms of the GNU Lesser General Public License Version 3 as published by the Free
 Software Foundation.
 
-jugds.jl is distributed in the hope that it will be useful, but WITHOUT ANY
+CoreArrayGDS.jl is distributed in the hope that it will be useful, but WITHOUT ANY
 WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
 PARTICULAR PURPOSE.  See the GNU Lesser General Public License for more details.
 
