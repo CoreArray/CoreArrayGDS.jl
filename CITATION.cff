@@ -1,0 +1,53 @@
+cff-version: 1.2.0
+message: >-
+  jugds.jl implements the GDS format of the gdsfmt package. If you use it in
+  published work, please cite the gdsfmt paper listed under preferred-citation.
+title: "jugds.jl: a pure-Julia reader and writer for CoreArray GDS files"
+abstract: >-
+  A pure-Julia implementation of the CoreArray Genomic Data Structure (GDS) file
+  format behind the R/Bioconductor gdsfmt, SNPRelate and SeqArray packages, with
+  no dependency on the CoreArray C++ library. Reads and writes every GDS storage
+  class with ZIP/LZMA/LZ4 (incl. random-access) compression; all operations are
+  memory-bounded for files of hundreds of gigabytes.
+type: software
+authors:
+  - given-names: Xiuwen
+    family-names: Zheng
+    email: zhengx@u.washington.edu
+    orcid: "https://orcid.org/0000-0002-1390-0708"
+version: "0.1.0"
+license: LGPL-3.0-only
+repository-code: "https://github.com/CoreArray/jugds.jl"
+url: "https://github.com/CoreArray/jugds.jl"
+keywords:
+  - GDS
+  - CoreArray
+  - gdsfmt
+  - genomics
+  - bioinformatics
+  - Julia
+preferred-citation:
+  type: article
+  title: >-
+    A High-performance Computing Toolset for Relatedness and Principal Component
+    Analysis of SNP Data
+  authors:
+    - given-names: Xiuwen
+      family-names: Zheng
+    - given-names: David
+      family-names: Levine
+    - given-names: Jess
+      family-names: Shen
+    - given-names: Stephanie M.
+      family-names: Gogarten
+    - given-names: Cathy
+      family-names: Laurie
+    - given-names: Bruce S.
+      family-names: Weir
+  journal: Bioinformatics
+  year: 2012
+  volume: 28
+  issue: 24
+  start: 3326
+  end: 3328
+  doi: "10.1093/bioinformatics/bts606"

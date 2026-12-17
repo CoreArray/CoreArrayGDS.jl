@@ -1,0 +1,6 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+jugds = "6a2db74c-42a8-4442-9336-9d82e1af24c3"
+
+[compat]
+Documenter = "1"
