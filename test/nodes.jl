@@ -1,0 +1,316 @@
+# Node types, and cases where a file could be damaged or misread. No R needed.
+
+with_gds(f) = mktempdir(dir -> f(joinpath(dir, "test.gds")))
+function reopen(g, fn, readonly=true)
+    f = open_gds(fn, readonly)
+    try g(f) finally close_gds(f) end
+end
+
+@testset "class names" begin
+    # every class name that gdsfmt 1.50 registers, except "dStream" (a file node)
+    classes = ["dInt8", "dInt16", "dInt24", "dInt32", "dInt64",
+        "dUInt8", "dUInt16", "dUInt24", "dUInt32", "dUInt64",
+        ["dSBit$b" for b in [2:16; 24; 32; 64]]..., ["dBit$b" for b in [1:16; 24; 32; 64]]...,
+        "dVL_Int", "dVL_UInt", "dFloat32", "dFloat64",
+        ["dPackedReal$b$u" for b in (8, 16, 24, 32) for u in ("", "U")]...,
+        ["dSparse$t$b" for t in ("Int", "UInt") for b in (8, 16, 32, 64)]...,
+        "dSparseReal32", "dSparseReal64", "dRleUInt8", "dRleInt32", "dRleInt64",
+        "dRleReal32", "dRleReal64", "dRleStr8",
+        ["d$(k)Str$b" for k in ("F", "V", "") for b in (8, 16, 32)]...]
+    @test length(classes) == 84
+    @test Set(classes) == Set(keys(jugds.CLASS_TYPES))
+    @test all(T -> T <: AbstractGDSArray && isconcretetype(T), values(jugds.CLASS_TYPES))
+    @test jugds.CLASS_TYPES["dBit2"] === GDSUnsignedBit{2}
+    @test jugds.CLASS_TYPES["dBit8"] === GDSArray{UInt8}
+    @test jugds.CLASS_TYPES["dSBit24"] === jugds.CLASS_TYPES["dInt24"] === GDSArray{jugds.Int24}
+    @test jugds.CLASS_TYPES["dPackedReal16U"] === GDSPackedReal{UInt16}
+    st(s) = jugds.storage_type(Int[], s)
+    @test st("") === GDSArray{Int64}
+    @test st("Float") === GDSArray{Float32}                  # as in gdsfmt
+    @test st("sp.real") === GDSSpArray{Float64}
+    @test st("cstring16") === GDSCString{UInt16}
+    @test st("dVStr16") === GDSCString{UInt16}
+    @test st("rle.string") === GDSRLEArray{String}
+end
+
+@testset "node types" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        @test f isa GDSFile && root_gdsn(f) isa GDSRoot
+        @test add_gdsn(f, "a", Int32[1 2; 3 4]) isa GDSArray{Int32}
+        @test add_gdsn(f, "b", [0, 1, 2]; storage="bit2") isa GDSUnsignedBit{2}
+        @test addfolder_gdsn(f, "d") isa GDSFolder
+        # a new file can be read before it is closed
+        @test read_gdsn(index_gdsn(f, "a")) == [1 2; 3 4]
+        close_gds(f)
+        @test close_gds(f) === nothing                       # twice is fine
+        reopen(fn) do f
+            @test index_gdsn(f, "a") isa GDSArray{Int32}
+            @test index_gdsn(f, "b") isa AbstractGDSArray
+            @test index_gdsn(f, "d") isa AbstractGDSFolder
+            @test index_gdsn(f, "a") isa type_gdsnode && f isa type_gdsfile
+            @test objdesp_gdsn(index_gdsn(f, "b")).trait == "Bit2"
+            @test occursin("|--+ a   { Int32 2x2, 16B }\n", sprint(show, f))
+        end
+    end
+end
+
+@testset "storage types unknown to gdsfmt are rejected" begin
+    # such a node would make the whole file unreadable in R
+    with_gds() do fn
+        f = create_gds(fn)
+        for s in ("sbit40", "bit17", "bit0", "dSBit40", "nope")
+            @test_throws GDSArrayError add_gdsn(f, "x", [1]; storage=s)
+        end
+        @test isempty(ls_gdsn(f))
+        close_gds(f)
+    end
+end
+
+@testset "attributes of file nodes and virtual folders" begin
+    # their data pointer or link was lost when an attribute was set
+    with_gds() do fn
+        payload = fn * ".txt"
+        write(payload, "some text")
+        f = create_gds(fn)
+        addfile_gdsn(f, "file", payload; compress="ZIP")
+        root = root_gdsn(f)
+        jugds._insert!(root, GDSVirtualFolder(; name="link", filename="other.gds",
+            flag=jugds.FLAG_TYPE_VIRTUAL_FOLDER, blocks=f.blocks))
+        jugds._insert!(root, GDSLabel(; name="label", flag=jugds.FLAG_TYPE_LABEL, blocks=f.blocks))
+        close_gds(f)
+        reopen(fn, false) do f
+            for name in ("file", "link", "label")
+                put_attr_gdsn(index_gdsn(f, name), "a", [1, 2])
+                put_attr_gdsn(index_gdsn(f, name), "b", "x")
+                delete_attr_gdsn(index_gdsn(f, name), "a")
+            end
+        end
+        reopen(fn) do f
+            for name in ("file", "link", "label")
+                @test get_attr_gdsn(index_gdsn(f, name)) == ["b" => "x"]
+            end
+            @test index_gdsn(f, "link").filename == "other.gds"
+            @test read(getfile_gdsn(index_gdsn(f, "file"), fn * ".out"), String) == "some text"
+
+            # copied to another file, also inside a folder
+            g = create_gds(fn * "2")
+            for name in ("file", "link", "label")
+                copyto_gdsn(index_gdsn(f, name), g)
+            end
+            @test index_gdsn(g, "link").filename == "other.gds"
+            @test read(getfile_gdsn(index_gdsn(g, "file"), fn * ".out"), String) == "some text"
+            close_gds(g)
+        end
+    end
+end
+
+@testset "checkpoints follow the data" begin
+    # they were left as they were by write_gdsn: partial reads returned wrong values
+    with_gds() do fn
+        N = 200_000
+        a = ones(Int, N)
+        b = [i % 100_000 for i in 1:N]
+        f = create_gds(fn)
+        for s in ("vl_int", "vl_uint", "sp.int32", "string")
+            add_gdsn(f, s, s == "string" ? string.(a) : a; storage=s)
+        end
+        close_gds(f)
+        reopen(fn, false) do f
+            for s in ("vl_int", "vl_uint", "sp.int32", "string")
+                n = index_gdsn(f, s)
+                new = s == "string" ? string.(b) : b
+                read_gdsn(n, [N], [1])                       # builds the table of strings
+                write_gdsn(n, new)
+                @test read_gdsn(n, [150_001], [5]) == new[150_001:150_005]
+                append_gdsn(n, new[1:3])
+                @test read_gdsn(n, [N], [4]) == [new[N]; new[1:3]]
+            end
+        end
+        reopen(fn) do f
+            for s in ("vl_int", "vl_uint", "sp.int32")
+                @test read_gdsn(index_gdsn(f, s), [150_001], [5]) == b[150_001:150_005]
+            end
+        end
+    end
+end
+
+@testset "an attribute is replaced, not repeated" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", [1])
+        put_attr_gdsn(n, "a", 1); put_attr_gdsn(n, "b", 2); put_attr_gdsn(n, "a", 3)
+        @test get_attr_gdsn(n) == ["a" => 3, "b" => 2]
+        @test_throws CoreArrayError put_attr_gdsn(n, "c", 1 + 2im)
+        @test length(get_attr_gdsn(n)) == 2
+        close_gds(f)
+    end
+end
+
+@testset "names are unique in a folder" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        x = add_gdsn(f, "x", [1]); d = addfolder_gdsn(f, "d"); add_gdsn(d, "x", [2])
+        @test_throws GDSObjError add_gdsn(f, "x", [1])
+        @test_throws GDSObjError addfolder_gdsn(f, "x")
+        @test_throws GDSObjError rename_gdsn(d, "x")
+        @test_throws GDSObjError moveto_gdsn(x, d; relpos="into")
+        @test_throws GDSObjError add_gdsn(f, "", [1])
+        @test ls_gdsn(f) == ["x", "d"]
+        close_gds(f)
+    end
+end
+
+@testset "invalid changes" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        d = addfolder_gdsn(f, "d"); e = addfolder_gdsn(d, "e"); x = add_gdsn(e, "x", [1])
+        @test_throws GDSObjError moveto_gdsn(d, e; relpos="into")     # into itself
+        @test_throws GDSObjError add_gdsn(x, "y", [1])                 # not a folder
+        @test name_gdsn(x, true) == "/d/e/x"
+        rename_gdsn(d, "dd")
+        @test name_gdsn(x, true) == "/dd/e/x"
+        delete_gdsn(d)
+        @test_throws GDSObjError write_gdsn(x, [2])                    # deleted with its folder
+        close_gds(f)
+        reopen(fn) do f
+            @test_throws GDSFileError add_gdsn(f, "y", [1])
+            @test_throws GDSFileError put_attr_gdsn(root_gdsn(f), "a", 1)
+        end
+        write(fn, "this is not a GDS file")
+        @test_throws GDSFileError open_gds(fn)
+        @test !(fn in showfile_gds())
+    end
+end
+
+@testset "wide integers" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        a = [2^40 + 1, 5, typemax(Int64)]
+        add_gdsn(f, "bit64", a; storage="bit64")
+        add_gdsn(f, "sbit64", -a; storage="sbit64")
+        b = [0, 1, -1, 2^23 - 1, -2^23]
+        add_gdsn(f, "int24", b; storage="int24")
+        add_gdsn(f, "uint24", [0, 2^24 - 1, 7]; storage="uint24", compress="ZIP_RA")
+        close_gds(f)
+        reopen(fn) do f
+            @test read_gdsn(index_gdsn(f, "bit64")) == a
+            @test read_gdsn(index_gdsn(f, "sbit64")) == -a
+            @test read_gdsn(index_gdsn(f, "int24")) == b
+            @test read_gdsn(index_gdsn(f, "int24"), [3], [2]) == b[3:4]
+            @test read_gdsn(index_gdsn(f, "uint24"), [2], [2]) == [2^24 - 1, 7]
+        end
+    end
+end
+
+@testset "closing completes appended data" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        add_gdsn(f, "x", zeros(Int32, 2, 0); compress="LZMA_RA")
+        close_gds(f)
+        reopen(f -> append_gdsn(index_gdsn(f, "x"), Int32.(1:200_000)), fn, false)
+        reopen(fn) do f
+            @test read_gdsn(index_gdsn(f, "x")) == reshape(1:200_000, 2, :)
+        end
+    end
+end
+
+@testset "random access to long strings" begin
+    with_gds() do fn
+        s = [repeat(string(i % 10), i % 100 == 0 ? 300_000 : i) for i in 1:700]
+        f = create_gds(fn)
+        for storage in ("string", "cstring", "string16", "cstring32")
+            n = add_gdsn(f, storage, s; storage)
+            @test read_gdsn(n, [511], [4]) == s[511:514]
+            @test read_gdsn(n, [700], [1]) == s[700:700]
+        end
+        add_gdsn(f, "empty", ["", ""]; storage="fstring")
+        @test read_gdsn(index_gdsn(f, "empty")) == ["", ""]
+        close_gds(f)
+    end
+end
+
+@testset "random-access streams of version 1.0" begin
+    # written by old versions of gdsfmt: the index is in front of each block
+    raw = rand(UInt8, 1000)
+    io = IOBuffer()
+    write(io, jugds._ra_magic(jugds.PipeZRA), 0x10, Int8(4), htol(Int32(3)))
+    for r in (1:400, 401:800, 801:1000)
+        block = jugds._ra_encode(jugds.PipeZRA, raw[r])
+        jugds.write_u16(io, length(block) + 7); write(io, 0x00, htol(UInt32(length(r))), block)
+    end
+    bytes = take!(io)
+    r = jugds.ra_open((off, len) -> bytes[off+1:off+len], jugds.PipeZRA)
+    @test jugds.ra_read_range!(r, 350, 500) == raw[351:850]
+    @test jugds.decompress(jugds.PipeZRA(1000, length(bytes), 2, 4), bytes) == raw
+end
+
+@testset "nodes of unknown type" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        add_gdsn(f, "x", [1, 2]); add_gdsn(f, "y", [3])
+        close_gds(f)
+        # pretend that the class of "x" comes from a newer version
+        bytes = read(fn)
+        name = take!((io = IOBuffer(); jugds.write_classname(io, "dInt64"); io))
+        other = take!((io = IOBuffer(); jugds.write_classname(io, "dNew64"); io))
+        i = first(findfirst(name, bytes))
+        bytes[i:i+length(name)-1] = other
+        write(fn, bytes)
+        reopen(fn, false) do f
+            x = index_gdsn(f, "x")
+            @test x isa GDSUnknown && !objdesp_gdsn(x).good
+            @test_throws CoreArrayError read_gdsn(x)
+            @test_throws CoreArrayError put_attr_gdsn(x, "a", 1)
+            rename_gdsn(x, "z")
+            @test read_gdsn(index_gdsn(f, "y")) == [3]
+            streams = diagnosis_gds(f).num_stream
+            delete_gdsn(x)
+            @test diagnosis_gds(f).num_stream == streams - 2
+        end
+    end
+end
+
+@testset "demo file" begin
+    # written by an old version of gdsfmt, with version 1.0 of the RA streams
+    fn = joinpath(@__DIR__, "..", "demo", "data", "ceu_exon.gds")
+    reopen(fn) do f
+        n = index_gdsn(f, "genotype/data")
+        d = objdesp_gdsn(n)
+        @test d isa type_infogdsn
+        @test (d.name, d.storage, d.trait, d.gds_type, d.encoder, d.compress, d.size, d.good) ==
+            ("data", "dBit2", "Bit2", "Integer", "LZMA_ra", "LZMA_RA.def:256K", 15954, true)
+        geno = read_gdsn(n)
+        @test size(geno) == (2, 90, 1348) == Tuple(d.dim)
+        @test sum(Int, geno) == 84331
+        @test read_gdsn(n, [1, 11, 1001], [2, 20, 100]) == geno[:, 11:30, 1001:1100]
+        @test length(unique(read_gdsn(index_gdsn(f, "sample.id")))) == 90
+        @test issorted(read_gdsn(index_gdsn(f, "variant.id")))
+    end
+end
+
+@testset "display" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        g = addfolder_gdsn(f, "grp")
+        n = add_gdsn(g, "x", Int32[1, 2, 3])
+        put_attr_gdsn(n, "R.class", "factor"); put_attr_gdsn(n, "R.levels", ["a", "b", "c"])
+        put_attr_gdsn(add_gdsn(g, "gone", [1.5]), "R.invisible", 1)
+        add_gdsn(f, "s", ["a", "bc"])
+        sync_gds(f)
+        @test ls_gdsn(g) == ["x"] && ls_gdsn(g, true) == ["x", "gone"]
+        @test sprint(show, root_gdsn(f)) == """
+            +    [  ]
+            |--+ grp   [  ]
+            |  \\--+ x   { Int32,factor 3, 12B } *
+            \\--+ s   { Str8 2, 5B }
+            """
+        @test sprint(io -> show(io, g; all=true, attr=true)) == """
+            + grp   [  ]
+            |--+ x   { Int32,factor 3, 12B } *< R.class: factor; R.levels: a, b, c
+            \\--+ gone   { Float64 1, 8B } *< R.invisible: 1
+            """
+        @test sprint(io -> show(io, g; expand=false)) == "+ grp   [  ]\n"
+        close_gds(f)
+    end
+end
