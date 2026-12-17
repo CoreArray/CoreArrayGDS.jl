@@ -68,7 +68,7 @@ end
 Add an array node holding `val` (a Julia array or scalar) under `parent`, a file
 or a folder node. `storage` gives the type on disk, e.g. "int8", "bit2" or
 "sp.int32"; by default it is inferred from `eltype(val)`. `compress` selects a
-compression ("ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4_RA").
+compression ("ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4", "LZ4_RA").
 """
 function add_gdsn(parent::Union{GDSFile,AbstractGDSObj}, name::AbstractString, val;
                   storage::AbstractString="", compress::AbstractString="")

@@ -314,3 +314,19 @@ end
         close_gds(f)
     end
 end
+
+@testset "LZ4 without random access" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        A = repeat(Int32.(1:1000), 500)
+        n = add_gdsn(f, "x", A; compress="LZ4")
+        add_gdsn(f, "empty", Int32[]; compress="LZ4")
+        @test objdesp_gdsn(n).compress == "LZ4.hc:256K" && objdesp_gdsn(n).size < 100000
+        close_gds(f)
+        reopen(fn) do f
+            @test read_gdsn(index_gdsn(f, "x")) == A
+            @test read_gdsn(index_gdsn(f, "x"), [499999], [2]) == [999, 1000]
+            @test read_gdsn(index_gdsn(f, "empty")) == Int32[]
+        end
+    end
+end

@@ -267,7 +267,7 @@ end
             @test read_gdsn(index_gdsn(r, "f64"))     == Float64.(1:500)
             @test objdesp_gdsn(index_gdsn(r, "lzma_ra")).encoder == "LZMA_ra"
             close_gds(r)
-            @test_throws Exception add_gdsn(create_gds(tempname()), "x", Int32[1]; compress="LZ4")
+            @test_throws Exception add_gdsn(create_gds(tempname()), "x", Int32[1]; compress="LZ5")
         finally
             isfile(tmp) && rm(tmp)
         end

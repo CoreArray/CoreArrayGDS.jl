@@ -32,7 +32,7 @@ end
 """Configuration of the CoreArrayGDS GDS system (cores, compressors, versions)."""
 system_gds() = (
     num_logical_core   = Sys.CPU_THREADS,
-    compression_method = ["ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4_RA"],
+    compression_method = ["ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4", "LZ4_RA"],
     word_size          = Sys.WORD_SIZE,
     julia_version      = string(VERSION),
 )

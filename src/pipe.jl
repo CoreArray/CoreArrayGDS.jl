@@ -20,7 +20,7 @@ import CodecXz
 Compression of one node (C++ `CdPipeMgrItem`). Every subtype has the fields of
 the PIPE_* properties, -1 if unknown: `raw_size` and `cmp_size` (bytes before
 and after compression), `level` (`TLevel`: 0 = clMin .. 5) and `block_size` (the
-`TBlockSize` category, `_ra` coders only).
+category of the block size, `_ra` coders and LZ4 only).
 """
 abstract type AbstractPipeMgrItem end
 
@@ -83,11 +83,13 @@ const CL_MIN = 0            # TLevel clMin: data stored without compression (dSt
 const CL_DEFAULT = 2        # TLevel clDefault
 const RA_BKSIZE_64K  = 2    # TBlockSize ra64KB
 const RA_BKSIZE_256K = 4    # TBlockSize ra256KB (raDefault)
+const LZ4_BKSIZE_256K = 1   # TLZ4Chunk bs256KB (bsDefault)
 
 """The block-size category (PIPE_BKSIZE) used for writing; -1 without blocks."""
 default_bksize(::Type{<:AbstractPipeMgrItem}) = -1
 default_bksize(::Type{<:PIPE_RA}) = RA_BKSIZE_256K
 default_bksize(::Type{PipeLZ4RA}) = RA_BKSIZE_64K
+default_bksize(::Type{PipeLZ4}) = LZ4_BKSIZE_256K
 
 """
     resolve_compress(opt) -> pipe type or nothing
@@ -98,8 +100,6 @@ pipe type. Returns `nothing` for an empty option.
 function resolve_compress(opt::AbstractString)
     isempty(opt) && return nothing
     base = uppercase(split(opt, '.')[1])   # drop level suffix (.max etc.)
-    base == "LZ4" && throw(RecodeStreamError("non-RA 'LZ4' write is not supported " *
-        "(gdsfmt's LZ4 frame parameters differ); use \"LZ4_RA\" instead"))
     for (coder, T) in PIPE_TYPES
         uppercase(coder) == base && return T
     end
@@ -124,8 +124,18 @@ end
 
 _compress(::Type{PipeZIP}, raw) = transcode(CodecZlib.ZlibCompressor, raw)
 _compress(::Type{PipeXZ}, raw) = transcode(CodecXz.XzCompressor, raw)
-_compress(::Type{T}, raw) where {T} =
-    throw(RecodeStreamError("Compressing with '$(nameof(T))' is not supported"))
+
+# An LZ4 frame with the settings of CdLZ4Encoder: the level is LZ4HC_CLEVEL_DEFAULT
+function _compress(::Type{PipeLZ4}, raw)
+    stream = CodecLz4.LZ4FrameCompressorStream(IOBuffer(raw);
+        blocksizeid = CodecLz4.max256KB, blockmode = CodecLz4.block_linked,
+        contentchecksum = true, compressionlevel = 9)
+    try
+        return read(stream)
+    finally
+        close(stream)
+    end
+end
 
 function _compress(::Type{T}, raw) where {T<:PIPE_RA}
     hdr, count_off, size_off = _ra_header(T)
@@ -154,13 +164,9 @@ Decompress the on-disk data bytes `raw` of a node. Returns `raw` unchanged when
 decompress(::Nothing, raw::Vector{UInt8}) = raw
 decompress(::PipeZIP, raw::Vector{UInt8}) = transcode(CodecZlib.ZlibDecompressor, raw)
 decompress(::PipeXZ, raw::Vector{UInt8}) = transcode(CodecXz.XzDecompressor, raw)
+decompress(::PipeLZ4, raw::Vector{UInt8}) = transcode(CodecLz4.LZ4FrameDecompressor, raw)
 decompress(p::PipeUnknown, ::Vector{UInt8}) =
     throw(RecodeStreamError("Unsupported compression coder '$(p.coder)'"))
-
-function decompress(p::PipeLZ4, raw::Vector{UInt8})
-    p.raw_size < 0 && throw(RecodeStreamError("LZ4 (non-RA) requires a known raw size"))
-    return CodecLz4.lz4_decompress(raw, Int(p.raw_size))
-end
 
 function decompress(p::PIPE_RA, raw::Vector{UInt8})
     r = ra_open((off, len) -> raw[off+1:off+len], typeof(p))

@@ -26,8 +26,8 @@ const STORAGES = [
 const COMPRESS = ["", "ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4", "LZ4_RA"]
 
 # Not yet supported: remove these when they are
-read_broken(s, cp) = startswith(s, "rle") || cp == "LZ4"
-write_broken(s, cp) = startswith(s, "rle") || cp == "LZ4"
+read_broken(s, cp) = startswith(s, "rle")
+write_broken(s, cp) = startswith(s, "rle")
 
 isstr(s) = occursin("string", s)
 
