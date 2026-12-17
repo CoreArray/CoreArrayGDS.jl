@@ -266,10 +266,14 @@ end
                 @test read_gdsn(n, ones(Int, length(d)), fill(-1, length(d))) == A
             end
             # without checkpoints in the file: decoded from the start
-            for s in ("vl_int", "sp.int32")
+            for s in ("vl_int", "sp.int32", "string", "cstring")
                 n = index_gdsn(f, s * "_ZIP_RA_1")
+                @test n.index_id != 0
                 n.index_id = 0
+                unload_gdsn(n)
                 @test read_gdsn(n, [150_001], [9]) == Dict(data)[s][150_001:150_009]
+                @test read_gdsn(n, [70_001], [9]) == Dict(data)[s][70_001:70_009]
+                @test read_gdsn(n, [150_006], [9]) == Dict(data)[s][150_006:150_014]
             end
         end
     end
@@ -323,47 +327,84 @@ end
     end
 end
 
-@testset "decompressed blocks are kept" begin
+@testset "sequential reading" begin
+    # As in gdsfmt, each node goes on from where its last read ended: however small
+    # the parts are, a block is decompressed once, also if other nodes are read too.
+    with_gds() do fn
+        N = 300_000
+        x = [(i * 7919) % 100_003 for i in 1:N]
+        data = ["int32" => x, "vl_int" => x, "sp.int32" => [i % 2 == 0 ? x[i] : 0 for i in 1:N],
+                "rle.int32" => x, "string" => string.(x), "cstring" => string.(x),
+                "string16" => string.(x), "rle.string" => string.(x), "bit12" => x .% 4096]
+        f = create_gds(fn)
+        for (s, v) in data, (c, d) in (("ZIP_RA", (N,)), ("LZ4_RA", (3, N ÷ 3)))
+            add_gdsn(f, s * c, reshape(v, d); storage=s, compress=c)
+        end
+        close_gds(f)
+        reopen(fn) do f
+            nodes = [index_gdsn(f, s * c) for (s, _) in data, c in ("ZIP_RA", "LZ4_RA")]
+            count = Dict(n => Int[] for n in nodes)          # the blocks decompressed
+            for n in nodes
+                T = typeof(n.pipe)
+                raw = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
+                blocks = CoreArrayGDS.ra_open((off, len) -> raw[off+1:off+len], T)
+                f.blocks.readers[n.data_id] = CoreArrayGDS.ra_open(T) do off, len
+                    k = findfirst(==(off), blocks.cmpstart)
+                    k === nothing || push!(count[n], k)
+                    raw[off+1:off+len]
+                end
+            end
+            bad = 0
+            for start in 1:999:N
+                stop = min(start + 998, N)
+                for n in nodes
+                    v = Dict(data)[first(split(name_gdsn(n), r"ZIP|LZ4"))]
+                    y = length(n.dim) == 1 ? read_gdsn(n, [start], [stop - start + 1]) :
+                        read_gdsn(n, [1, (start + 2) ÷ 3], [3, (stop - start + 1) ÷ 3])
+                    bad += vec(y) != v[start:stop]
+                end
+            end
+            @test bad == 0
+            for n in nodes
+                blocks = length(f.blocks.readers[n.data_id].cmplen)
+                @test count[n] == 1:blocks
+                @test n.index === nothing || length(n.index.window.buf) < 200_000
+            end
+        end
+    end
+end
+
+@testset "data kept for reading" begin
     with_gds() do fn
         a = Int32.(1:300_000)                                # 5 blocks of 256K
         f = create_gds(fn)
         add_gdsn(f, "a", a; compress="LZMA_RA")
         add_gdsn(f, "b", a; compress="ZIP_RA")
-        add_gdsn(f, "s", string.(a); compress="LZ4_RA")
+        add_gdsn(f, "s", string.(a))
         close_gds(f)
         f = open_gds(fn)
-        n, cache = index_gdsn(f, "a"), f.blocks.cache
-        blocks() = sort([k for (id, k) in keys(cache.blocks) if id == n.data_id])
-        @test read_gdsn(n) == a && isempty(cache.blocks)     # not needed for all data
+        n, s, readers = index_gdsn(f, "a"), index_gdsn(f, "s"), f.blocks.readers
+        @test read_gdsn(n) == a && isempty(readers)          # not needed for all data
         @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
-        @test blocks() == [2]
-        kept = cache.blocks[(n.data_id, 2)].bytes
-        @test read_gdsn(n, [70_011], [10]) == 70_011:70_020
-        @test cache.blocks[(n.data_id, 2)].bytes === kept    # not decompressed again
+        kept = readers[n.data_id].block
         x = read_gdsn(n, [70_001], [10]); x .= 0             # the caller has a copy
         @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
         @test read_gdsn(index_gdsn(f, "b"), [1], [10]) == 1:10
-        @test read_gdsn(index_gdsn(f, "s"), [299_999], [2]) == ["299999", "300000"]
-        @test cache.size == sum(b -> length(b.bytes), values(cache.blocks))
+        @test readers[n.data_id].current == 2 && readers[n.data_id].block === kept
+        @test read_gdsn(n, [1], [5]) == 1:5 && readers[n.data_id].current == 1
+        @test read_gdsn(s, [99_999], [2]) == ["99999", "100000"]
+        @test s.index.last_elem == 100_000 && length(readers) == 2
 
-        # the blocks used last stay when there is no more space
+        unload_gdsn(n)
+        @test !haskey(readers, n.data_id) && length(readers) == 1 && s.index !== nothing
         unload_gdsn(root_gdsn(f))
-        @test isempty(cache.blocks) && cache.size == 0 && isempty(f.blocks.readers)
-        cache.limit = 2 * 256 * 1024
-        for start in (1, 70_001, 1, 140_001)                 # the blocks 1, 2, 1 and 3
-            @test read_gdsn(n, [start], [5]) == start:start+4
-        end
-        @test blocks() == [1, 3] && cache.size == cache.limit
-        # a range larger than the cache: just the blocks at both ends
-        @test read_gdsn(n, [2], [299_990]) == 2:299_991
-        @test blocks() == [1, 5] && cache.size <= cache.limit
-        cache.limit = 1                                      # one block is always kept
-        @test read_gdsn(n, [1], [100_000]) == 1:100_000
-        @test length(cache.blocks) == 1
-
+        @test isempty(readers) && s.index === nothing
+        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
+        @test read_gdsn(s, [2], [2]) == ["2", "3"]
         close_gds(f)
-        @test isempty(cache.blocks) && isempty(f.blocks.readers)
-        @test_throws Exception read_gdsn(n, [1], [5])
+        @test isempty(readers) && s.index === nothing
+        @test_throws Exception read_gdsn(n, [70_001], [5])
+        @test_throws Exception read_gdsn(s, [2], [2])
     end
 end
 

@@ -279,124 +279,36 @@ function decode_vlint(raw::Vector{UInt8}, total::Int, signed::Bool)
 end
 
 # ---------------------------------------------------------------------------
-# Partial decoding of variable-length types, from the checkpoints in the file
+# Checkpoints in the file, for reading a part of variable-length types
 # ---------------------------------------------------------------------------
 
-# Load a varint/sparse INDEX stream as a vector of 6-byte byte-positions: entry
-# k (1-based) = data-stream byte offset of element k*65536 (dVLIntGDS.h:312).
-function _load_vlint_index(idxbytes::Vector{UInt8})
-    nck = length(idxbytes) ÷ GDS_POS_SIZE
-    pos = Vector{Int64}(undef, nck)
-    io = IOBuffer(idxbytes)
-    @inbounds for k in 1:nck
+const INDEX_STRIDE = 65536
+
+"""
+    load_index(n, bytes) -> (elements, positions)
+
+Decode the INDEX stream of a node: the elements (from 0) with a checkpoint, and the
+offset of each one in the data.
+"""
+function load_index end
+
+# strings and variable-length integers: the offset of each INDEX_STRIDE-th element
+# (CdVarLenIndex in dStruct.cpp)
+function load_index(::Union{ANY_VLINT,ANY_VLSTR}, bytes::Vector{UInt8})
+    io = IOBuffer(bytes)
+    pos = Int64[read_gdspos(io) for _ in 1:length(bytes) ÷ GDS_POS_SIZE]
+    return Int64.(eachindex(pos)) .* INDEX_STRIDE, pos
+end
+
+# sparse and run-length encoded arrays: 14-byte entries, the element and its offset
+function load_index(::Union{GDSSpArray,GDSRLEArray}, bytes::Vector{UInt8})
+    count = length(bytes) ÷ 14
+    elem = Vector{Int64}(undef, count)
+    pos = Vector{Int64}(undef, count)
+    io = IOBuffer(bytes)
+    for k in 1:count
+        elem[k] = read_i64(io)
         pos[k] = read_gdspos(io)
     end
-    return pos
-end
-
-"""
-    decode_vlint_range(sliceread, idxbytes, sz, e0, m, signed) -> Vector
-
-Decode `m` variable-length integers starting at 0-based element index `e0`, using
-the 64K-checkpoint INDEX to seek near `e0` and forward-decoding the rest. Bytes
-are pulled in chunks via `sliceread(off, len)` (so it stays memory-bounded);
-`sz` is the data stream's total byte size.
-"""
-function decode_vlint_range(sliceread, idxbytes::Vector{UInt8}, sz::Int64,
-                            e0::Int, m::Int, signed::Bool)
-    idx = _load_vlint_index(idxbytes)
-    b = min(e0 >> 16, length(idx))                 # last checkpoint before e0
-    start_elem = b << 16
-    start_byte = b == 0 ? Int64(0) : idx[b]
-    skipn = e0 - start_elem                         # elements to discard before e0
-    need = skipn + m
-    T = signed ? Int64 : UInt64
-    out = Vector{T}(undef, m)
-    CHUNK = 1 << 16
-    buf = sliceread(start_byte, Int(min(CHUNK, sz - start_byte)))
-    nextpos = start_byte + length(buf); bi = 1
-    produced = 0
-    @inbounds for e in 0:need-1
-        v = UInt64(0); shift = 0
-        while true
-            if bi > length(buf)
-                nextpos >= sz && throw(GDSArrayError("varint range: stream underrun"))
-                take = Int(min(CHUNK, sz - nextpos))
-                buf = sliceread(nextpos, take); nextpos += take; bi = 1
-            end
-            bb = buf[bi]; bi += 1
-            v |= UInt64(bb & 0x7f) << shift
-            (bb & 0x80) == 0 && break
-            shift += 7
-            if shift >= 63
-                v |= 0x8000000000000000
-                break
-            end
-        end
-        if e >= skipn
-            produced += 1
-            out[produced] = if signed
-                h = reinterpret(Int64, v >> 1)
-                (v & 0x01) == 0 ? h : ~h
-            else
-                v
-            end
-        end
-    end
-    return out
-end
-
-# INDEX of sparse and run-length encoded arrays: 14-byte entries (Int64 array-index
-# reached, 6-byte byte-position). Returns parallel (arrayIndex, bytePos) vectors.
-function _load_elem_index(idxbytes::Vector{UInt8})
-    ne = length(idxbytes) ÷ 14
-    ai = Vector{Int64}(undef, ne); bp = Vector{Int64}(undef, ne)
-    io = IOBuffer(idxbytes)
-    @inbounds for k in 1:ne
-        ai[k] = read_i64(io); bp[k] = read_gdspos(io)
-    end
-    return ai, bp
-end
-
-"""
-    decode_sparse_range(w, idxbytes, e0, m, T) -> Vector{T}
-
-Reconstruct `m` dense elements of a sparse array starting at 0-based element `e0`,
-decoding forward from the last checkpoint of the INDEX (one entry per 64K records)
-that is not after `e0`. The data are read through the `DataWindow` `w`, so the
-memory is bounded.
-"""
-function decode_sparse_range(w, idxbytes::Vector{UInt8}, e0::Int, m::Int, ::Type{T}) where {T}
-    ai, bp = _load_elem_index(idxbytes)
-    k = searchsortedlast(ai, e0)
-    e, pos = k == 0 ? (Int64(0), Int64(0)) : (ai[k], bp[k])
-    out = zeros(T, m)
-    while e < e0 + m && pos < w.size
-        nzero = _le_int(w, pos, 2)
-        pos += 2
-        if nzero == 0                                  # an explicit value follows
-            if e >= e0
-                o = locate!(w, pos, sizeof(T))
-                out[e-e0+1] = ltoh(only(reinterpret(T, view(w.buf, o+1:o+sizeof(T)))))
-            end
-            pos += sizeof(T)
-            e += 1
-        elseif nzero == 0xFFFF                         # a 6-byte number of zeros follows
-            e += _le_int(w, pos, GDS_POS_SIZE)
-            pos += GDS_POS_SIZE
-        else
-            e += nzero
-        end
-    end
-    return out
-end
-
-# The `n`-byte little-endian integer at the offset `pos`
-@inline function _le_int(w, pos::Int64, n::Int)
-    o = locate!(w, pos, n)
-    v = Int64(0)
-    for i in 1:n
-        v |= Int64(w.buf[o+i]) << (8 * (i - 1))
-    end
-    return v
+    return elem, pos
 end

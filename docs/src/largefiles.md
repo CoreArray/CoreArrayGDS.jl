@@ -25,10 +25,12 @@ To read just part of a large array, use the `start`/`count` arguments of
 compressed without random access (`ZIP`, `LZMA`, `LZ4`): the whole node is read and
 decompressed first.
 
-Data with random-access compression are stored in blocks, usually of 256 KB. The
-blocks decompressed last are kept in memory, at most 32 MB for a file, so reading a
-node part by part does not decompress a block again for each part. They are released
-by `close_gds`, or for a node by [`unload_gdsn`](@ref).
+Data are best read from front to back. As in gdsfmt, a node that is read in part
+keeps the block it decompressed last (random-access compression stores the data in
+blocks, usually of 256 KB) and the position where the read ended, and the next read
+goes on from there. So a block is decompressed once, however small the parts are and
+however many nodes are read in turn. This memory is released by `close_gds`, or for a
+node by [`unload_gdsn`](@ref), which is of use if thousands of nodes are read in part.
 
 The position in the file and these blocks belong to the open file: do not read from
 one `GDSFile` in several threads at the same time. Open the file once in each thread
@@ -66,7 +68,7 @@ cleanup_gds("huge.gds")    # memory-flat, even for a 100 GB file
 | Operation | Memory used |
 |:--|:--|
 | `open_gds` (read or edit) | block table + node tree (metadata only) |
-| `read_gdsn` | the requested node / sub-block (exception above), and at most 32 MB of decompressed blocks |
+| `read_gdsn` | the requested node / sub-block (exception above), and one decompressed block per node read in part |
 | `add_gdsn` / `delete_gdsn` | the affected node + its parent's directory |
 | `cleanup_gds` | one fixed-size streaming buffer |
 

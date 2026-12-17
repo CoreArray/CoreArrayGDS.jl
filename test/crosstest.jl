@@ -104,6 +104,21 @@ function read_from_r(fn)
     close_gds(f)
 end
 
+# Both sides store variable-length data in the same way, with the same checkpoints.
+function same_variable_length(ours, theirs)
+    ours, theirs = open_gds(ours), open_gds(theirs)
+    for s in STORAGES
+        occursin(r"^(vl_|sp|c?string)", s) && exist_gdsn(theirs, node_name(s, "none")) || continue
+        a, b = index_gdsn(ours, node_name(s, "none")), index_gdsn(theirs, node_name(s, "none"))
+        stream(n, id) = CoreArrayGDS.stream_bytes(n.blocks, id)
+        @test stream(a, a.data_id) == stream(b, b.data_id)
+        b.index_id == 0 && isstr(s) && continue          # gdsfmt before 1.50 has none for strings
+        @test stream(a, a.index_id) == stream(b, b.index_id)
+        @test startswith(s, "sp") || !isempty(stream(a, a.index_id))  # too few records in "sp"
+    end
+    close_gds(ours); close_gds(theirs)
+end
+
 # Data of all kinds for the run-length encoder: constants, steps and other values,
 # in runs of 1 to 300
 function rle_data(T, n, rng)
@@ -295,6 +310,7 @@ function run()
             rscript(dir, "read.R", path("from_julia.gds"), path("read.txt"))
             test_report(path("read.txt"))
             describe_like_r(dir, "from_julia.gds")
+            same_variable_length(path("from_julia.gds"), path("all.gds"))
         end
         @testset "Julia edits a file of R" begin
             edit_from_r(path("edit.gds"))

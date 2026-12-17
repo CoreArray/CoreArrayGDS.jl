@@ -149,7 +149,7 @@ raw_size(n::AbstractGDSArray) =
 
 """
 A function `(off, len) -> bytes` that reads the decompressed data of a node; for
-`_ra` compression, the blocks used last are kept in the cache of the file.
+`_ra` compression, the block decompressed last is kept for the next read.
 """
 function raw_reader(n::AbstractGDSArray)
     n.pipe === nothing &&
@@ -244,75 +244,89 @@ function _read_selected!(out::Vector{T}, span, pos::Vector{Int}, len::Int,
 end
 
 # ---------------------------------------------------------------------------
-# Variable-length types: decode from the nearest known position before the range
+# Variable-length types: decode from a known position before the range
 # ---------------------------------------------------------------------------
 
-"""Read `m` elements of a node from the 0-based element `e0`."""
-read_range(n::ANY_VLINT, e0::Int, m::Int) =
-    decode_vlint_range(raw_reader(n), checkpoints(n), raw_size(n), e0, m, n isa GDSVLInt)
-read_range(n::GDSSpArray{T}, e0::Int, m::Int) where {T} =
-    decode_sparse_range(DataWindow(raw_reader(n), raw_size(n)), checkpoints(n), e0, m, T)
-
-function read_range(n::ANY_VLSTR, e0::Int, m::Int)
-    raw = raw_reader(n)
-    w = DataWindow(raw, raw_size(n))
-    lo = string_offset!(n, w, e0)
-    hi = string_offset!(n, w, e0 + m)
-    return decode(n, raw(lo, hi - lo), m)
+"""The known positions in the data of a node, at first just those stored in the file."""
+function stream_index!(n::AbstractGDSArray)
+    if n.index === nothing
+        bytes = n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
+        n.index = StreamIndex(DataWindow(raw_reader(n), raw_size(n)), load_index(n, bytes)...)
+    end
+    return n.index::StreamIndex
 end
 
-# The checkpoints stored in the file, empty if there are none
-checkpoints(n::AbstractGDSArray) =
-    n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
+"""Forget the positions and the data kept for reading a node and the nodes in it."""
+function drop_index!(n::AbstractGDSObj)
+    foreach(drop_index!, children(n))
+    n isa AbstractGDSObjPipe && drop_reader!(n.blocks, n.data_id)
+    n isa AbstractGDSArray && (n.index = nothing)
+    return nothing
+end
 
-# Strings have no checkpoints in the file. The offset of every `STR_STRIDE`-th one
-# is kept in the node once a read has passed it.
+"""The last known position that is not after the element `e`: `(element, byte)`."""
+function position_before(x::StreamIndex, e::Integer)
+    k = searchsortedlast(x.elem, e)
+    return x.elem[k] < x.last_elem <= e ? (x.last_elem, x.last_pos) : (x.elem[k], x.pos[k])
+end
+
+"""Read `m` elements of a node from the 0-based element `e0`."""
+function read_range(n::Union{ANY_VLINT,ANY_VLSTR,GDSSpArray}, e0::Int, m::Int)
+    x = stream_index!(n)
+    out = Vector{read_type(n)}(undef, m)
+    x.last_elem, x.last_pos = _read_range!(out, n, x.window, x, Int64(e0))
+    return out
+end
+
+# Each method returns the element and the byte where the next read can go on.
+function _read_range!(out::Vector{T}, ::ANY_VLINT, w::DataWindow, x::StreamIndex, e0::Int64) where {T}
+    e, pos = position_before(x, e0)
+    for _ in e+1:e0
+        _, pos = vlint_at(w, pos)
+    end
+    for i in eachindex(out)
+        v, pos = vlint_at(w, pos)
+        # signed integers are zig-zag encoded
+        out[i] = T === UInt64 ? v : reinterpret(Int64, (v >> 1) ⊻ -(v & 1))
+    end
+    return e0 + length(out), pos
+end
+
+# The variable-length integer at `pos`, and the offset after it
+@inline function vlint_at(w::DataWindow, pos::Int64)
+    v = UInt64(0)
+    shift = 0
+    while true
+        b = byte_at(w, pos)
+        pos += 1
+        v |= UInt64(b & 0x7f) << shift
+        b & 0x80 == 0 && return v, pos
+        shift += 7
+        shift >= 63 && return v | 0x8000000000000000, pos   # the 9th byte is the last
+    end
+end
+
+# The positions of strings passed by a read are kept as well, one for this many
+# strings, as files of older versions have none.
 const STR_STRIDE = 256
 
-"""Byte offset of the string `e` (from 0) in the data of the node."""
-function string_offset!(n::ANY_VLSTR, w, e::Int)
-    n.index === nothing && (n.index = StreamIndex(Int64[0]))
-    known = n.index.pos
-    k = min(e ÷ STR_STRIDE, length(known) - 1)
-    pos = known[k+1]
-    for i in k*STR_STRIDE+1:e
-        pos = skip_string(n, w, pos)
-        i == length(known) * STR_STRIDE && push!(known, pos)
+function _read_range!(out::Vector{String}, n::ANY_VLSTR, w::DataWindow, x::StreamIndex, e0::Int64)
+    e, pos = position_before(x, e0)
+    stop = e0 + length(out)
+    while e < stop
+        start, len, pos = find_string(n, w, pos)
+        e >= e0 && (out[e-e0+1] = string_at(n, w, start, len))
+        e += 1
+        if e % STR_STRIDE == 0 && e > last(x.elem)
+            push!(x.elem, e)
+            push!(x.pos, pos)
+        end
     end
-    return pos
+    return e, pos
 end
 
-# A sliding window on the data of a node, to scan them in bounded memory
-mutable struct DataWindow
-    read::Function                     # (off, len) -> bytes
-    size::Int64
-    chunk::Int64                       # bytes read at a time
-    start::Int64                       # offset of buf[1] in the data
-    buf::Vector{UInt8}
-end
-DataWindow(read, size::Integer; chunk::Integer = 1 << 16) = DataWindow(read, size, chunk, 0, UInt8[])
-DataWindow(raw::Vector{UInt8}) = DataWindow(identity, length(raw), 0, 0, raw)    # all data
-
-# Make sure that the `len` bytes from the offset `pos` are in the buffer, and return
-# the number of bytes before them in it.
-@inline function locate!(w::DataWindow, pos::Integer, len::Integer)
-    i = pos - w.start
-    return 0 <= i && len <= length(w.buf) - i ? Int(i) : _move_window!(w, Int64(pos), Int64(len))
-end
-@noinline function _move_window!(w::DataWindow, pos::Int64, len::Int64)
-    0 <= pos && len <= w.size - pos || throw(GDSArrayError("Unexpected end of the data"))
-    w.buf = w.read(pos, min(max(len, w.chunk), w.size - pos))
-    w.start = pos
-    return 0
-end
-
-@inline function byte_at(w::DataWindow, pos::Int64)
-    i = locate!(w, pos, 1)                                  # may replace the buffer
-    return w.buf[i+1]
-end
-
-# Offset of the string after the one at `pos`
-function skip_string(::GDSString{U}, w::DataWindow, pos::Int64) where {U}
+# The offset and the size in bytes of the string at `pos`, and the offset after it
+function find_string(::GDSString{U}, w::DataWindow, pos::Int64) where {U}
     len = Int64(0)
     shift = 0
     while true                                              # packed number of code units
@@ -323,11 +337,49 @@ function skip_string(::GDSString{U}, w::DataWindow, pos::Int64) where {U}
         shift += 7
         shift < 56 || throw(GDSArrayError("Invalid string length"))
     end
-    return pos + len * sizeof(U)
+    len *= sizeof(U)
+    return pos, len, pos + len
 end
-function skip_string(::GDSCString{U}, w::DataWindow, pos::Int64) where {U}
-    while !all(k -> byte_at(w, pos + k) == 0x00, 0:sizeof(U)-1)
-        pos += sizeof(U)
+function find_string(::GDSCString{U}, w::DataWindow, pos::Int64) where {U}
+    len = Int64(0)
+    while true
+        o = locate!(w, pos, len + sizeof(U))                # all of the string
+        all(k -> w.buf[o+len+k] == 0x00, 1:sizeof(U)) && return pos, len, pos + len + sizeof(U)
+        len += sizeof(U)
     end
-    return pos + sizeof(U)
+end
+
+string_at(::Union{GDSString{UInt8},GDSCString{UInt8}}, w::DataWindow, pos::Int64, len::Int64) =
+    utf8_at(w, pos, len)
+function string_at(::Union{GDSString{U},GDSCString{U}}, w::DataWindow, pos::Int64, len::Int64) where {U}
+    o = locate!(w, pos, len)
+    return _units_to_string(U[ltoh(u) for u in reinterpret(U, view(w.buf, o+1:o+len))])
+end
+
+# Records: a number of zeros, or 0 and a value other than zero
+function _read_range!(out::Vector{T}, ::GDSSpArray, w::DataWindow, x::StreamIndex, e0::Int64) where {T}
+    fill!(out, zero(T))
+    e, pos = position_before(x, e0)
+    record = (e, pos)
+    stop = e0 + length(out)
+    while e < stop && pos < w.size
+        record = (e, pos)
+        w.mark = pos
+        nzero = int_at(w, pos, 2)
+        pos += 2
+        if nzero == 0
+            if e >= e0
+                o = locate!(w, pos, sizeof(T))
+                out[e-e0+1] = ltoh(only(reinterpret(T, view(w.buf, o+1:o+sizeof(T)))))
+            end
+            pos += sizeof(T)
+            e += 1
+        elseif nzero == 0xFFFF                              # the number is in the next 6 bytes
+            e += int_at(w, pos, GDS_POS_SIZE)
+            pos += GDS_POS_SIZE
+        else
+            e += nzero
+        end
+    end
+    return e > stop ? record : (e, pos)                     # some zeros of it are left
 end

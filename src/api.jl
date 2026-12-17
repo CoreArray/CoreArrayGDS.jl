@@ -73,6 +73,7 @@ function close_gds(f::GDSFile)
         f.readonly || close_writers!(f.root)
         sync_gds(f)
     finally
+        drop_index!(f.root)
         close_blocks(f.blocks)
     end
     return nothing

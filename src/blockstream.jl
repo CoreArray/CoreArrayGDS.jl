@@ -52,55 +52,13 @@ end
 
 _capacity(s::BlockStream) = sum(_capacity(b) for b in s.blocks; init=Int64(0))
 
-# Bytes of decompressed data kept for a file
-const CACHE_LIMIT = Int64(32) << 20
-
-mutable struct CachedBlock
-    bytes::Vector{UInt8}
-    used::Int64                         # when it was used last, by the clock of the cache
-end
-
-"""
-The decompressed blocks of the random-access streams of a file that were used
-last, at most `limit` bytes, by stream id and block number.
-"""
-mutable struct BlockCache
-    limit::Int64
-    size::Int64
-    clock::Int64
-    blocks::Dict{Tuple{UInt32,Int},CachedBlock}
-end
-BlockCache(limit::Integer = CACHE_LIMIT) =
-    BlockCache(limit, 0, 0, Dict{Tuple{UInt32,Int},CachedBlock}())
-
-"""The block `k` of stream `id` from the cache, or from `decode(k)` if it is not there."""
-function cached_block!(decode, c::BlockCache, id::UInt32, k::Int)
-    b = get(c.blocks, (id, k), nothing)
-    if b === nothing
-        b = CachedBlock(decode(k), 0)
-        c.blocks[(id, k)] = b
-        c.size += length(b.bytes)
-    end
-    b.used = (c.clock += 1)
-    while c.size > c.limit && length(c.blocks) > 1      # `b` is the last to go
-        _drop_block!(c, argmin(key -> c.blocks[key].used, keys(c.blocks)))
-    end
-    return b.bytes
-end
-
-function _drop_block!(c::BlockCache, key)
-    c.size -= length(c.blocks[key].bytes)
-    delete!(c.blocks, key)
-    return nothing
-end
-
 """
 The block streams of one GDS file, local or remote (C++ `CdBlockCollection`).
 
 `deferred` tells when changed metadata is written: at once (`false`, editing an
 existing file) or when the file is synchronized or closed (`true`, a new file).
-`readers` has the reader of each random-access stream read so far, and `cache` the
-blocks they decompressed; see `drop_reader!`.
+`readers` has the reader of each random-access stream that has been read in part, with
+the block it decompressed last; see `drop_reader!`.
 """
 mutable struct BlockCollection
     io::IO
@@ -114,7 +72,6 @@ mutable struct BlockCollection
     next_id::UInt32
     deferred::Bool
     readers::Dict{UInt32,Any}           # RA_Read by stream id, see pipe.jl
-    cache::BlockCache
 end
 
 # --- open / create / close ---
@@ -147,7 +104,7 @@ function create_blocks(path::AbstractString)
     _write_file_header(io, GDS_FILE_VERSION, UInt32(1))
     return _register!(BlockCollection(io, String(path), false, GDS_FILE_VERSION,
         UInt32(1), Int64(GDS_CODE_START), Dict{UInt32,BlockStream}(), BlockInfo[],
-        UInt32(2), true, Dict{UInt32,Any}(), BlockCache()))
+        UInt32(2), true, Dict{UInt32,Any}()))
 end
 
 function _write_file_header(io::IO, version::UInt16, entry_id::UInt32)
@@ -202,11 +159,11 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
     end
     unused = BlockInfo[b for b in all if !(b.abs_start in used)]
     return _register!(BlockCollection(io, String(path), readonly, version, entry_id,
-        sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}(), BlockCache()))
+        sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}()))
 end
 
 function close_blocks(bc::BlockCollection)
-    foreach(id -> drop_reader!(bc, id), collect(keys(bc.readers)))
+    empty!(bc.readers)
     if isopen(bc.io)
         close(bc.io)
         @lock _OPEN_FILES_LOCK begin
@@ -218,15 +175,10 @@ function close_blocks(bc::BlockCollection)
 end
 
 """
-Forget what is kept in memory of stream `id`. This is done whenever the stream is
-written or deleted, so a later read never sees the old data.
+Forget the reader of stream `id` and its decompressed block. This is done whenever
+the stream is written or deleted, so a later read never sees the old data.
 """
-function drop_reader!(bc::BlockCollection, id::UInt32)
-    haskey(bc.readers, id) || return nothing
-    delete!(bc.readers, id)
-    foreach(key -> _drop_block!(bc.cache, key), [k for k in keys(bc.cache.blocks) if k[1] == id])
-    return nothing
-end
+drop_reader!(bc::BlockCollection, id::UInt32) = (delete!(bc.readers, id); nothing)
 
 # --- reading streams ---
 

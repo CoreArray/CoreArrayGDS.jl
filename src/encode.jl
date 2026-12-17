@@ -53,9 +53,8 @@ function _write_int_n(io::IO, v::Int64, nbit::Int, signed::Bool)
 end
 
 # --- variable-length integers (dVL_Int zigzag / dVL_UInt plain) ---
-# The index holds one 6-byte data-stream position per 65536 elements: slot k = the
-# byte offset of element (k+1)*65536 (dVLIntGDS.h:312 — written when the element
-# count crosses a 64K boundary).
+# The index holds the 6-byte data-stream position of each INDEX_STRIDE-th element
+# (dVLIntGDS.h: fPersistIndex).
 _to_vlint(::GDSVLUInt, v) = UInt64(v)
 function _to_vlint(::GDSVLInt, v)
     x = Int64(v)
@@ -69,7 +68,7 @@ function encode!(n::ANY_VLINT, A::AbstractArray)
     for v in A
         _write_vlint_u(io, _to_vlint(n, v))
         count += 1
-        (count & 0xFFFF) == 0 && write_gdspos(idx, position(io))
+        count % INDEX_STRIDE == 0 && write_gdspos(idx, position(io))
     end
     return take!(io), take!(idx)
 end
@@ -155,24 +154,27 @@ _write_units(io::IO, units::AbstractVector{UInt8}) = write(io, units)
 _write_units(io::IO, units) = write(io, htol.(units))
 
 # indexed-variable (dStr*): packed code-unit count + units
-function encode!(::GDSString{U}, A::AbstractArray) where {U}
-    io = IOBuffer()
-    for s in A
-        units = _code_units(U, s)
-        write_packed_u64(io, length(units))
-        _write_units(io, units)
-    end
-    return take!(io), nothing
+function _write_string(io::IO, ::GDSString{U}, s::AbstractString) where {U}
+    units = _code_units(U, s)
+    write_packed_u64(io, length(units))
+    _write_units(io, units)
 end
 
 # NUL-terminated (dVStr*): units + zero unit
-function encode!(::GDSCString{U}, A::AbstractArray) where {U}
+function _write_string(io::IO, ::GDSCString{U}, s::AbstractString) where {U}
+    _write_units(io, _code_units(U, s))
+    write(io, zero(U))
+end
+
+# The index is the same as that of variable-length integers.
+function encode!(n::ANY_VLSTR, A::AbstractArray)
     io = IOBuffer()
-    for s in A
-        _write_units(io, _code_units(U, s))
-        write(io, zero(U))
+    idx = IOBuffer()
+    for (count, s) in enumerate(A)
+        _write_string(io, n, s)
+        count % INDEX_STRIDE == 0 && write_gdspos(idx, position(io))
     end
-    return take!(io), nothing
+    return take!(io), take!(idx)
 end
 
 # fixed (dFStr*): NUL-padded to the longest string, whose byte length is ESIZE

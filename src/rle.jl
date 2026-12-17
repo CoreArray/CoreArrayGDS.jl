@@ -53,9 +53,9 @@ last. [`rle_read!`](@ref) moves it, using the checkpoints to skip records.
 mutable struct RLECursor{T}
     data::DataWindow
     total::Int64
-    ck_elem::Vector{Int64}           # checkpoints: first element ...
-    ck_pos::Vector{Int64}            # ... and byte offset of a record
+    index::StreamIndex               # known positions of records
     # the current record
+    start::Int64                     # its byte offset
     first::Int64                     # its first element, from 0
     len::Int64                       # number of elements, 0 if there is no record
     kind::UInt8
@@ -66,10 +66,9 @@ mutable struct RLECursor{T}
     step::T
 end
 
-function RLECursor{T}(data::DataWindow, total::Integer, index::Vector{UInt8}=UInt8[]) where {T}
-    ck_elem, ck_pos = _load_elem_index(index)
+function RLECursor{T}(index::StreamIndex, total::Integer) where {T}
     blank = T === String ? "" : zero(T)
-    return RLECursor{T}(data, total, ck_elem, ck_pos, 0, 0, RLE_LITERAL, 0, 0,
+    return RLECursor{T}(index.window, total, index, 0, 0, 0, RLE_LITERAL, 0, 0,
                         UnitRange{Int64}[], blank, blank)
 end
 
@@ -80,7 +79,7 @@ function _rle_value(::Type{T}, w::DataWindow, pos::Int64) where {T}
 end
 function _rle_value(::Type{String}, w::DataWindow, pos::Int64)
     r = _rle_string_at(w, pos)
-    return _rle_string(w, r), last(r) + 1
+    return utf8_at(w, first(r), length(r)), last(r) + 1
 end
 
 # The byte offsets (from 0) of the string at `pos`, after its length
@@ -99,15 +98,10 @@ function _rle_string_at(w::DataWindow, pos::Int64)
     return pos:pos+n-1
 end
 
-function _rle_string(w::DataWindow, r::UnitRange{Int64})
-    isempty(r) && return ""
-    o = locate!(w, first(r), length(r))
-    return String(w.buf[o+1:o+length(r)])
-end
-
 # Visit the record that starts at the element `elem` and the byte offset `pos`.
 function _rle_load!(c::RLECursor{T}, elem::Int64, pos::Int64) where {T}
     w = c.data
+    w.mark = start = pos
     c.len = 0                                  # no record if there is an error
     (elem < c.total && pos < w.size) || _rle_corrupt()
     b = byte_at(w, pos)
@@ -147,7 +141,7 @@ function _rle_load!(c::RLECursor{T}, elem::Int64, pos::Int64) where {T}
         pos += len * sizeof(T)
     end
     pos <= w.size || _rle_corrupt()
-    c.first, c.len, c.kind, c.next = elem, len, kind, pos
+    c.start, c.first, c.len, c.kind, c.next = start, elem, len, kind, pos
     return nothing
 end
 
@@ -155,11 +149,10 @@ end
 function _rle_seek!(c::RLECursor{T}, e::Int64) where {T}
     after = c.first + c.len
     if c.len == 0 || e < c.first
-        k = searchsortedlast(c.ck_elem, e)
-        k == 0 ? _rle_load!(c, Int64(0), Int64(0)) : _rle_load!(c, c.ck_elem[k], c.ck_pos[k])
+        _rle_load!(c, position_before(c.index, e)...)
     elseif e - after >= _rle_stride(T)         # a checkpoint may be closer
-        k = searchsortedlast(c.ck_elem, e)
-        k > 0 && c.ck_elem[k] > c.first && _rle_load!(c, c.ck_elem[k], c.ck_pos[k])
+        elem, pos = position_before(c.index, e)
+        elem > c.first && _rle_load!(c, elem, pos)
     end
     while e >= c.first + c.len
         _rle_load!(c, c.first + c.len, c.next)
@@ -174,7 +167,8 @@ function _rle_copy!(out::Vector{T}, i::Int, c::RLECursor{T}, off::Int64, m::Int)
         fill!(view(out, i+1:i+m), c.value)
     elseif T === String
         for j in 1:m
-            out[i+j] = _rle_string(c.data, c.strs[off+j])
+            r = c.strs[off+j]
+            out[i+j] = utf8_at(c.data, first(r), length(r))
         end
     elseif c.kind == RLE_STEP
         v, d = c.value, c.step
@@ -205,17 +199,16 @@ function rle_read!(out::Vector{T}, c::RLECursor{T}, e0::Integer) where {T}
         m = Int(min(c.len - off, length(out) - i))
         _rle_copy!(out, i, c, off, m)
         i += m
+        c.index.last_elem, c.index.last_pos = c.first, c.start
     end
     return out
 end
 
 decode(::GDSRLEArray{T}, raw::Vector{UInt8}, total::Int) where {T} =
-    rle_read!(Vector{T}(undef, total), RLECursor{T}(DataWindow(raw), total), 0)
+    rle_read!(Vector{T}(undef, total), RLECursor{T}(StreamIndex(DataWindow(raw)), total), 0)
 
 function span_reader(n::GDSRLEArray{T}) where {T}
-    index = n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
-    window = DataWindow(raw_reader(n), raw_size(n))
-    c = RLECursor{T}(window, prod(n.dim), index)
+    c = RLECursor{T}(stream_index!(n), prod(n.dim))
     return (e0, m) -> rle_read!(Vector{T}(undef, m), c, e0)
 end
 

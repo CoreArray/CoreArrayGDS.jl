@@ -290,28 +290,26 @@ end
 
 """
 A reader over a random-access (`_ra`) compressed stream (C++ `CdRA_Read`). It
-parses the block index once and keeps the decoded blocks in a cache, so repeated
-or clustered reads within a block do not decompress it again.
+parses the block index once and keeps the block decoded last, so a sequential read
+in small parts does not decompress a block more than once.
 """
-struct RA_Read{T<:PIPE_RA}
+mutable struct RA_Read{T<:PIPE_RA}
     cread::Function                  # (off, len) -> compressed bytes at stream offset
     level::Int                       # compression level in the LZ4 header
     cmpstart::Vector{Int64}          # offset of each block's data in the stream
     cmplen::Vector{Int}              # compressed size of each block
     rawstart::Vector{Int64}          # length nblock+1, cumulative raw offsets
-    cache::BlockCache                # may hold the blocks of other streams too
-    id::UInt32                       # the stream, in the cache
+    current::Int                     # the block decoded last, 0 if none
+    block::Vector{UInt8}             # ... and its data
 end
 
 """
-    ra_open(cread, T, cache=BlockCache(), id=0) -> RA_Read
+    ra_open(cread, T) -> RA_Read
 
 Open a stream written by the pipe type `T` for ranged reads, parsing its block
 index. `cread(off, len)` returns `len` compressed bytes at stream offset `off`.
-The decoded blocks are kept in `cache` under `id`.
 """
-function ra_open(cread, ::Type{T}, cache::BlockCache = BlockCache(),
-                 id::UInt32 = UInt32(0)) where {T<:PIPE_RA}
+function ra_open(cread, ::Type{T}) where {T<:PIPE_RA}
     magic = _ra_magic(T)
     haslevel = T === PipeLZ4RA
     n0 = length(magic) + haslevel + 1 + 1 + 4          # up to and including blocknum
@@ -350,7 +348,7 @@ function ra_open(cread, ::Type{T}, cache::BlockCache = BlockCache(),
         throw(RecodeStreamError(
             "Unsupported random-access version $(version >> 4).$(version & 0x0f)"))
     end
-    return RA_Read{T}(cread, level, cmpstart, cmplen, rawstart, cache, id)
+    return RA_Read{T}(cread, level, cmpstart, cmplen, rawstart, 0, UInt8[])
 end
 
 function _decode_block(r::RA_Read{T}, k::Int) where {T}
@@ -363,19 +361,19 @@ end
 
 """
 The reader of the random-access stream `id` of a file, compressed by the pipe type
-`T`. It is kept, with the blocks it decodes, until the stream is changed.
+`T`. It is kept, as each node has its own decoder in gdsfmt, until the stream is
+changed, the node is unloaded or the file is closed.
 """
 ra_reader(bc::BlockCollection, id::UInt32, ::Type{T}) where {T<:PIPE_RA} =
     get!(bc.readers, id) do
-        ra_open((off, len) -> stream_bytes_range(bc, id, off, len), T, bc.cache, id)
+        ra_open((off, len) -> stream_bytes_range(bc, id, off, len), T)
     end
 
 """
     ra_read_range!(r::RA_Read, rawoff, rawlen) -> Vector{UInt8}
 
 Read `rawlen` decompressed bytes starting at raw offset `rawoff`, decoding only
-the blocks that intersect the range and are not in the cache. If the range is
-larger than the cache, the blocks that it covers in full are not put there.
+the blocks that intersect the range.
 """
 function ra_read_range!(r::RA_Read, rawoff::Int64, rawlen::Int64)
     total = r.rawstart[end]
@@ -385,12 +383,13 @@ function ra_read_range!(r::RA_Read, rawoff::Int64, rawlen::Int64)
     done = 0
     k = searchsortedlast(r.rawstart, rawoff)           # the block containing rawoff
     while done < rawlen
+        if k != r.current
+            r.block = _decode_block(r, k)
+            r.current = k
+        end
         skip_n = Int(rawoff + done - r.rawstart[k])
-        covered = skip_n == 0 && rawoff + rawlen >= r.rawstart[k+1]
-        block = covered && rawlen > r.cache.limit ? _decode_block(r, k) :
-                cached_block!(j -> _decode_block(r, j), r.cache, r.id, k)
-        take = min(length(block) - skip_n, Int(rawlen) - done)
-        copyto!(out, done + 1, block, skip_n + 1, take)
+        take = min(length(r.block) - skip_n, Int(rawlen) - done)
+        copyto!(out, done + 1, r.block, skip_n + 1, take)
         done += take
         k += 1
     end
@@ -451,4 +450,64 @@ function ra_close!(w::RA_Write{T}) where {T}
     patch_stream!(w.blocks, w.id, w.size_off, take!(io))
     return T(sum(last, w.index; init=0), stream_size(w.blocks, w.id), CL_DEFAULT,
              default_bksize(T))
+end
+
+# ---------------------------------------------------------------------------
+# Reading data through a buffer
+# ---------------------------------------------------------------------------
+
+"""
+A window that slides over the decompressed data of a node, to scan them in bounded
+memory (C++ `CdBufStream`).
+"""
+mutable struct DataWindow
+    read::Function                     # (off, len) -> bytes
+    size::Int64
+    chunk::Int64                       # bytes read at a time
+    start::Int64                       # offset of buf[1] in the data
+    buf::Vector{UInt8}
+    mark::Int64                        # if reached, the data from here on are kept
+end
+DataWindow(read, size::Integer; chunk::Integer = 1 << 16) = DataWindow(read, size, chunk, 0, UInt8[], typemax(Int64))
+DataWindow(raw::Vector{UInt8}) = DataWindow(identity, length(raw), 0, 0, raw, typemax(Int64))    # all data
+
+# Make sure that the `len` bytes from the offset `pos` are in the buffer, and return
+# the number of bytes before them in it.
+@inline function locate!(w::DataWindow, pos::Integer, len::Integer)
+    i = pos - w.start
+    return 0 <= i && len <= length(w.buf) - i ? Int(i) : _move_window!(w, Int64(pos), Int64(len))
+end
+@noinline function _move_window!(w::DataWindow, pos::Int64, len::Int64)
+    0 <= pos && len <= w.size - pos || throw(GDSArrayError("Unexpected end of the data"))
+    stop = w.start + length(w.buf)
+    # what is in the buffer is not read again: going back may need another block
+    start = w.start <= w.mark < pos ? w.mark : pos
+    kept = w.start <= start < stop ? w.buf[start-w.start+1:end] : UInt8[]
+    from = start + length(kept)
+    more = w.read(from, min(max(pos + len - from, w.chunk), w.size - from))
+    w.buf = isempty(kept) ? more : append!(kept, more)
+    w.start = start
+    return Int(pos - start)
+end
+
+@inline function byte_at(w::DataWindow, pos::Int64)
+    i = locate!(w, pos, 1)                                  # may replace the buffer
+    return w.buf[i+1]
+end
+
+# The `n`-byte little-endian integer at the offset `pos`
+@inline function int_at(w::DataWindow, pos::Int64, n::Int)
+    o = locate!(w, pos, n)
+    v = Int64(0)
+    for i in 1:n
+        v |= Int64(w.buf[o+i]) << (8 * (i - 1))
+    end
+    return v
+end
+
+# The UTF-8 string of `len` bytes at the offset `pos`
+function utf8_at(w::DataWindow, pos::Int64, len::Int64)
+    len == 0 && return ""
+    o = locate!(w, pos, len)
+    return String(w.buf[o+1:o+len])
 end

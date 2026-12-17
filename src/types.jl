@@ -56,6 +56,23 @@ abstract type AbstractGDSObjPipe <: AbstractGDSObj end
 """An array node, of any storage type (C++ `CdAbstractArray`)."""
 abstract type AbstractGDSArray <: AbstractGDSObjPipe end
 
+"""
+Known positions in the data of a node whose elements have no fixed width, so that a
+read need not begin at the start of the data (C++ `CdVarLenIndex`, `CdStreamIndex`):
+the element `elem[k]`, from 0, is at the byte `pos[k]`. The last read ended at the
+element `last_elem` and the byte `last_pos`, where a sequential read goes on with the
+data in `window`.
+"""
+mutable struct StreamIndex
+    elem::Vector{Int64}                         # ascending, the first one is 0
+    pos::Vector{Int64}
+    last_elem::Int64
+    last_pos::Int64
+    window::DataWindow
+end
+StreamIndex(window::DataWindow, elem=Int64[], pos=Int64[]) =
+    StreamIndex([0; elem], [0; pos], 0, 0, window)
+
 # Julia has no field inheritance: these macros declare the fields that the C++
 # base classes hold.
 
@@ -85,6 +102,7 @@ macro arrayfields()
     esc(quote
         dim::Vector{Int} = Int[]                # Julia/R order: first varies fastest
         index_id::UInt32 = UInt32(0)            # stream of the checkpoints (0 = none)
+        index::Union{Nothing,StreamIndex} = nothing # set once variable-length data are read in part
         writer::Union{Nothing,RA_Write} = nothing   # set while appending compressed data
     end)
 end
@@ -232,20 +250,11 @@ Base.@kwdef mutable struct GDSFixedStr{T} <: AbstractGDSArray
     esize::Int = 0                              # bytes per string
 end
 
-"""
-Byte offsets of every `STR_STRIDE`-th string of a node, as far as it has been read
-in part (C++ `CdStreamIndex`).
-"""
-struct StreamIndex
-    pos::Vector{Int64}
-end
-
 """NUL-terminated strings; `T` is the code unit of UTF-8, -16 or -32 (C++ `CdCString`)."""
 Base.@kwdef mutable struct GDSCString{T} <: AbstractGDSArray
     @objfields
     @pipefields
     @arrayfields
-    index::Union{Nothing,StreamIndex} = nothing
 end
 
 """Strings stored after their length; `T` is the code unit of UTF-8, -16 or -32 (C++ `CdString`)."""
@@ -253,7 +262,6 @@ Base.@kwdef mutable struct GDSString{T} <: AbstractGDSArray
     @objfields
     @pipefields
     @arrayfields
-    index::Union{Nothing,StreamIndex} = nothing
 end
 
 const ANY_BIT = Union{GDSUnsignedBit,GDSSignedBit}

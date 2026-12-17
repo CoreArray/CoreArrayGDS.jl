@@ -130,7 +130,7 @@ function set_data!(n::AbstractGDSArray, A::AbstractArray, P)
         n.index_id == 0 && (n.index_id = reserve_id!(n.blocks))
         write_stream!(n.blocks, n.index_id, index)
     end
-    n isa ANY_VLSTR && (n.index = nothing)
+    n.index = nothing
     n.pipe = pipe
     n.dim = collect(Int, size(A))
     n.writer = nothing
@@ -247,15 +247,14 @@ end
 """
     unload_gdsn(node)
 
-Release the memory held for a node and its descendants: decompressed blocks and
-the table for the random access of strings, which are read again when needed. The
-data of a node in write mode (see [`append_gdsn`](@ref)) are discarded, which leaves
+Release the memory held for a node and its descendants: the block decompressed last
+and the table of positions in variable-length data, which are read again when needed.
+The data of a node in write mode (see [`append_gdsn`](@ref)) are discarded, which leaves
 the node empty.
 """
 function unload_gdsn(obj::AbstractGDSObj)
     foreach(unload_gdsn, children(obj))
-    obj isa AbstractGDSObjPipe && drop_reader!(obj.blocks, obj.data_id)
-    obj isa ANY_VLSTR && (obj.index = nothing)
+    drop_index!(obj)
     if obj isa AbstractGDSArray && obj.writer !== nothing
         set_changed!(set_data!(obj, Array{read_type(obj)}(undef, obj.dim...), _pipe_type(obj)))
     end
