@@ -15,7 +15,7 @@ authors:
     family-names: Zheng
     email: zhengx@u.washington.edu
     orcid: "https://orcid.org/0000-0002-1390-0708"
-version: "0.1.0"
+version: "0.2.0"
 license: LGPL-3.0-only
 repository-code: "https://github.com/CoreArray/jugds.jl"
 url: "https://github.com/CoreArray/jugds.jl"
