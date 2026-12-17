@@ -171,16 +171,13 @@ _trait(n::AbstractGDSObj) = storage_label(n)
 _trait(::GDSStreamContainer) = "Stream"
 _trait(n::GDSVirtualFolder) = n.filename
 
-_elem_type(n::AbstractGDSArray) = read_type(n)
-_elem_type(::GDSRLEArray{T}) where {T} = T
-
 _gds_type(::ANY_FOLDER) = "Folder"
 _gds_type(::GDSVirtualFolder) = "VFolder"
 _gds_type(::GDSLabel) = "Label"
 _gds_type(::GDSStreamContainer) = "Raw"
 _gds_type(::GDSUnknown) = "Unknown"
 function _gds_type(n::AbstractGDSArray)
-    T = _elem_type(n)
+    T = read_type(n)
     T <: AbstractString && return "String"
     T <: AbstractFloat && return "Real"
     # integers with the attributes that R gives to factors and logical values
@@ -201,8 +198,8 @@ _data_size(n::GDSStreamContainer) =
 
 # Why the data of a node cannot be read, empty if they can
 _problem(n::GDSUnknown) = "unknown type '$(n.classname)'"
-_problem(n::AbstractGDSObj) = _pipe(n) isa PipeUnknown || n isa AbstractGDSArray && !is_supported(n) ?
-    "the storage '$(storage_label(n))' or its compression is not yet supported" : ""
+_problem(n::AbstractGDSObj) =
+    _pipe(n) isa PipeUnknown ? "unknown compression '$(coder_name(_pipe(n)))'" : ""
 function _problem(n::GDSVirtualFolder)
     try
         close_gds(open_gds(joinpath(dirname(n.blocks.path), n.filename)))

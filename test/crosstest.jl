@@ -6,7 +6,7 @@
 
 module CrossTest
 
-using CoreArrayGDS, Test
+using CoreArrayGDS, Random, Test
 
 const DIR = joinpath(@__DIR__, "crosstest")
 const N = 70000
@@ -25,17 +25,19 @@ const STORAGES = [
     "fstring"; "fstring16"; "fstring32"]
 const COMPRESS = ["", "ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4", "LZ4_RA"]
 
-# Not yet supported: remove these when they are
-read_broken(s, cp) = startswith(s, "rle")
-write_broken(s, cp) = startswith(s, "rle")
-
 isstr(s) = occursin("string", s)
 
 # The same formulas as in common.R
 function values(s)
-    s == "rle.string" && return ["r$(i÷1000)" for i in I0]
+    if startswith(s, "rle")                  # blocks with one value, steps, literals, short runs
+        v = map(I0) do i
+            k = (i ÷ 1000) % 4
+            k == 0 ? 7 : k == 1 ? i % 1000 % 200 : k == 2 ? (i * 7919) % 251 : (i ÷ 3) % 5
+        end
+        return s == "rle.string" ? [x == 3 ? "" : "r$x" for x in v] :
+               occursin("float", s) ? v * 0.1 : v
+    end
     isstr(s) && return [i % 13 == 0 ? "" : "s$i" * (i % 7 == 0 ? "é中" : "") for i in I0]
-    startswith(s, "rle") && return [(i ÷ 1000) / (occursin("float", s) ? 8 : 1) for i in I0]
     startswith(s, "sp") && return [i % 3 == 0 ? (i ÷ 3) % 100 + 1 : 0 for i in I0]
     s == "float32" && return [(i % 1000) / 8 for i in I0]
     s == "float64" && return [((i * 7919) % 100003) / 7 for i in I0]
@@ -93,17 +95,71 @@ function read_from_r(fn)
             name = node_name(s, comp_name(cp))
             exist_gdsn(f, name) || continue
             n = index_gdsn(f, name)
-            if read_broken(s, cp)
-                @test_broken same(read_gdsn(n), A)
-            else
-                @test same(read_gdsn(n), A)
-                @test same(read_gdsn(n, collect(first.(rng)), collect(length.(rng))), A[rng...])
-            end
+            @test same(read_gdsn(n), A)
+            @test same(read_gdsn(n, collect(first.(rng)), collect(length.(rng))), A[rng...])
         end
     end
     @test read_gdsn(index_gdsn(f, "factor")) == [1, 2, 1]
     @test Dict(get_attr_gdsn(index_gdsn(f, "factor")))["R.levels"] == ["a", "b"]
     close_gds(f)
+end
+
+# Data of all kinds for the run-length encoder: constants, steps and other values,
+# in runs of 1 to 300
+function rle_data(T, n, rng)
+    number(x) = T <: AbstractFloat ? T(x * rand(rng, (0.1, 0.25, 1 / 3))) : x % T
+    step_value(x, d, i) = T <: AbstractFloat ? T(x * 0.1 + i * (d * 0.01)) : (x + i * d) % T
+    any_value() = T === String ? randstring(rng, rand(rng, (0, 1, 5, 200))) :
+        number(rand(rng, T === UInt8 ? (0:255) : T === Int64 ? (-2^60:2^60) : (-2^30:2^30)))
+    special = T <: AbstractFloat ? T[NaN, -0.0, 0.0, Inf, -Inf] : T === String ? ["", "é中"] :
+        T[typemin(T), typemax(T), 0]
+    out = T[]
+    while length(out) < n
+        len = rand(rng, (1, 2, 3, 4, rand(rng, 5:300)))
+        kind = rand(rng, 1:4)
+        if kind == 1
+            append!(out, fill(any_value(), len))
+        elseif kind == 2 && T !== String
+            x, d = rand(rng, -20:20), rand(rng, (-3, -1, 1, 2, 7))
+            append!(out, [step_value(x, d, i) for i in 0:len-1])
+        elseif kind == 3
+            append!(out, rand(rng, special, len))
+        else
+            append!(out, [any_value() for _ in 1:len])
+        end
+    end
+    return out[1:n]
+end
+
+# Both sides encode the same data: the bytes have to be the same.
+function rle_same_bytes(dir)
+    rng = MersenneTwister(20261216)
+    types = ["rle.uint8" => UInt8, "rle.int32" => Int32, "rle.int64" => Int64,
+             "rle.float32" => Float32, "rle.float64" => Float64, "rle.string" => String]
+    plain = create_gds(joinpath(dir, "plain.gds"))
+    ours = create_gds(joinpath(dir, "rle_julia.gds"))
+    for (s, T) in types, (i, n) in enumerate([0; 1:8; rand(rng, 9:3000, 20); 200000])
+        A = rle_data(T, n, rng)
+        add_gdsn(plain, node_name(s, i), A)
+        add_gdsn(ours, node_name(s, i), A; storage=s)
+    end
+    close_gds(plain); close_gds(ours)
+    rscript(dir, "rle.R", "plain.gds", "rle_r.gds")
+    plain, ours, theirs = open_gds.(joinpath.(dir, ("plain.gds", "rle_julia.gds", "rle_r.gds")))
+    stream(n, id) = id == 0 ? UInt8[] : CoreArrayGDS.stream_bytes(n.blocks, id)
+    for name in ls_gdsn(ours)
+        A = read_gdsn(index_gdsn(plain, name))
+        a, b = index_gdsn(ours, name), index_gdsn(theirs, name)
+        @test stream(a, a.data_id) == stream(b, b.data_id)
+        @test stream(a, a.index_id) == stream(b, b.index_id)
+        @test isequal(read_gdsn(a), A) && isequal(read_gdsn(b), A)
+        for _ in 1:min(length(A), 20)
+            start = rand(rng, eachindex(A))
+            count = rand(rng, 0:min(1000, length(A) - start + 1))
+            @test isequal(read_gdsn(b, [start], [count]), A[start:start+count-1])
+        end
+    end
+    foreach(close_gds, (plain, ours, theirs))
 end
 
 # The description of every node and the printed tree, compared to those of R
@@ -131,12 +187,7 @@ function write_for_r(fn)
         v = values(s)
         A = isstr(s) ? v : reshape(v, 100, :)
         for cp in COMPRESS
-            name = node_name(s, comp_name(cp))
-            if write_broken(s, cp)
-                @test_broken add_gdsn(f, name, A; storage=s, compress=cp) isa AbstractGDSArray
-            else
-                add_gdsn(f, name, A; storage=s, compress=cp)
-            end
+            add_gdsn(f, node_name(s, comp_name(cp)), A; storage=s, compress=cp)
         end
     end
     n = add_gdsn(f, "attr", 1)
@@ -162,10 +213,6 @@ function edit_from_r(fn)
             moveto_gdsn(n, index_gdsn(f, "folder"); relpos="into")
         elseif op == "delete"
             delete_gdsn(n)
-        elseif startswith(s, "rle") && op != "keep"
-            # cannot be changed yet: an error, and the data stay as they are
-            @test_throws CoreArrayError append_gdsn(n, extra(s))
-            @test_throws CoreArrayError write_gdsn(n, values(s))
         elseif op == "append"
             append_gdsn(n, extra(s))
         elseif op == "write"
@@ -193,6 +240,9 @@ function edited_by_r(dir)
     add_gdsn(f, "str", strs)
     vl = [(-1)^i * i for i in 1:N]
     add_gdsn(f, "vl", vl; storage="vl_int")
+    rle = Int.(values("rle.int32"))
+    add_gdsn(f, "rle", rle; storage="rle.int32")
+    add_gdsn(f, "rlestr", values("rle.string"); storage="rle.string")
     add_gdsn(addfolder_gdsn(f, "folder"), "a", [1.5, 2.5])
     write(joinpath(dir, "payload.txt"), "from Julia")
     addfile_gdsn(f, "file", joinpath(dir, "payload.txt"); compress="LZMA_RA")
@@ -201,7 +251,7 @@ function edited_by_r(dir)
     rscript(dir, "edit.R", fn)
     @test read(joinpath(dir, "from_julia.txt"), String) == "from Julia"
     f = open_gds(fn)
-    @test sort(ls_gdsn(f)) == ["file", "folder", "int", "ra", "str", "vl"]
+    @test sort(ls_gdsn(f)) == ["file", "folder", "int", "ra", "rle", "rlestr", "str", "vl"]
     @test read_gdsn(index_gdsn(f, "int")) == 1:200010
     @test read_gdsn(index_gdsn(f, "ra")) == 1:200010
     @test read_gdsn(index_gdsn(f, "ra"), [199999], [5]) == 199999:200003
@@ -209,6 +259,9 @@ function edited_by_r(dir)
     @test read_gdsn(index_gdsn(f, "str"), [N], [3]) == [strs[N], "q1", "q2"]
     @test read_gdsn(index_gdsn(f, "vl")) == [vl; -1; 70000]
     @test read_gdsn(index_gdsn(f, "vl"), [N], [3]) == [vl[N], -1, 70000]
+    @test read_gdsn(index_gdsn(f, "rle")) == [rle; fill(rle[end], 10); 1:70000]
+    @test read_gdsn(index_gdsn(f, "rle"), [2N-9], [20]) == 69981:70000
+    @test read_gdsn(index_gdsn(f, "rlestr")) == [values("rle.string"); "q1"; "q2"]
     @test read_gdsn(index_gdsn(f, "folder/b")) == [1.5, 2.5]
     @test get_attr_gdsn(index_gdsn(f, "folder")) == ["from" => "R"]
     close_gds(f)
@@ -229,6 +282,9 @@ function run()
         rscript(dir, "write.R", path("all.gds"), path("edit.gds"))
         @testset "R writes, Julia reads" begin
             read_from_r(path("all.gds"))
+        end
+        @testset "same run-length encoding as in R" begin
+            rle_same_bytes(dir)
         end
         @testset "same description as in R" begin
             describe_like_r(dir, "all.gds")

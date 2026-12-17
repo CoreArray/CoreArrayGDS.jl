@@ -199,7 +199,11 @@ Base.@kwdef mutable struct GDSSpArray{T} <: AbstractGDSArray
     @arrayfields
 end
 
-"""A run-length encoded array (C++ `CdRLEArray`). Its data cannot be read or written yet."""
+"""
+A run-length encoded array (C++ `CdRLEArray`), for data with long runs of the same
+value or of values at a constant step: `T` is `UInt8`, `Int32`, `Int64`, `Float32`,
+`Float64` or `String`.
+"""
 Base.@kwdef mutable struct GDSRLEArray{T} <: AbstractGDSArray
     @objfields
     @pipefields

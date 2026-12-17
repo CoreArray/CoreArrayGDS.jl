@@ -27,14 +27,20 @@ is_str <- function(s) grepl("string", s)
 
 values <- function(s)
 {
-    if (s == "rle.string") return(paste0("r", i %/% 1000L))
+    if (grepl("^rle", s))    # blocks with one value, steps, literals, short runs
+    {
+        k <- (i %/% 1000L) %% 4L
+        v <- ifelse(k == 0L, 7, ifelse(k == 1L, i %% 1000L %% 200L,
+            ifelse(k == 2L, (i*7919) %% 251, (i %/% 3L) %% 5L)))
+        if (s == "rle.string") return(ifelse(v == 3, "", paste0("r", v)))
+        return(if (grepl("float", s)) v * 0.1 else v)
+    }
     if (is_str(s))
     {
         v <- paste0("s", i, ifelse(i %% 7L == 0L, "é中", ""))
         v[i %% 13L == 0L] <- ""
         return(v)
     }
-    if (grepl("^rle", s)) return((i %/% 1000L) / (if (grepl("float", s)) 8 else 1))
     if (grepl("^sp", s)) return(ifelse(i %% 3L == 0L, (i %/% 3L) %% 100L + 1, 0))
     if (s == "float32") return((i %% 1000L) / 8)
     if (s == "float64") return(((i*7919) %% 100003) / 7)

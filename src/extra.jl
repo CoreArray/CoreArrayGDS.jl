@@ -65,7 +65,8 @@ function _apply_collect(n::AbstractGDSArray, margin::Int, FUN, idxs::AbstractUni
         inner = n.dim[1:end-1]
         len = prod(inner)
         span = span_reader(n)
-        step = max(1, 32_000_000 ÷ max(len * bits_of(n), 1))      # about 4 MB at a time
+        nbit = n isa GDSRLEArray ? 64 : bits_of(n)
+        step = max(1, 32_000_000 ÷ max(len * nbit, 1))            # about 4 MB at a time
         for i0 in first(idxs):step:last(idxs)
             k = min(step, last(idxs) - i0 + 1)
             flat = span((i0 - 1) * len, k * len)
@@ -95,9 +96,9 @@ Apply `FUN` over a margin of an array node — the equivalent of R's `apply.gdsn
 For each index `i` along dimension `margin`, `FUN` is called with the
 corresponding slice (`selectdim(A, margin, i)`). When `margin` is the last
 dimension and the elements have a fixed width (numbers, bit-packed integers,
-packed reals, fixed-length strings; optionally `*_ra`-compressed), slices are
-read in small groups, so the whole array is never held in memory; otherwise the
-array is read once and iterated.
+packed reals, fixed-length strings) or are run-length encoded, optionally
+`*_ra`-compressed, slices are read in small groups, so the whole array is never
+held in memory; otherwise the array is read once and iterated.
 
 `as_is` collects the results: `"list"` (a `Vector`), `"none"` (discard, return
 `nothing`), `"double"` or `"integer"` (a typed vector of scalar results).

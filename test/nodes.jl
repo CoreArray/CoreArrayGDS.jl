@@ -315,6 +315,75 @@ end
     end
 end
 
+@testset "run-length encoded arrays" begin
+    nan = reinterpret(Float64, 0x7ff00000000007a2)            # NA in R
+    block = [fill(7, 1000); 0:999; [(i * 7919) % 251 for i in 1:1000]; repeat([1, 1, 2], 300)]
+    long = repeat(block, 60)
+    data = ["rle.int32" => Int32.(long), "rle.uint8" => UInt8.(long .% 256),
+        "rle.int32" => Int32[typemax(Int32) - 1, typemax(Int32), typemin(Int32), typemin(Int32) + 1],
+        "rle.int64" => collect(-5:2:10^6), "rle.int64" => Int64[], "rle.float32" => Float32.(0:0.1:500),
+        "rle.float64" => [NaN, NaN, nan, -0.0, 0.0, Inf, Inf, Inf, -Inf, 1, 1.1, 1.2, 1.3],
+        "rle.float64" => collect(1:0.1:9000), "rle.string" => ["x"^(i % 400) for i in 1:10000],
+        "rle.string" => repeat(["a", "a", "é中", ""], 3000)]
+    M = reshape(Int32.(long[1:120000]), 300, 400)
+    with_gds() do fn
+        for compress in ("", "LZMA_RA", "ZIP")
+            f = create_gds(fn)
+            for (i, (storage, A)) in enumerate(data)
+                add_gdsn(f, "x$i", A; storage, compress)
+            end
+            add_gdsn(f, "matrix", M; storage="rle.int32", compress)
+            close_gds(f)
+            reopen(fn) do f
+                for (i, (_, A)) in enumerate(data)
+                    n = index_gdsn(f, "x$i")
+                    B = read_gdsn(n)
+                    @test n isa GDSRLEArray && eltype(B) == eltype(A) && length(B) == length(A)
+                    @test all(B .=== A)
+                    isempty(A) && continue
+                    for start in (1, cld(length(A), 2), length(A) - length(A) ÷ 10, length(A))
+                        count = min(300, length(A) - start + 1)
+                        @test all(read_gdsn(n, [start], [count]) .=== A[start:start+count-1])
+                    end
+                end
+                n = index_gdsn(f, "matrix")
+                @test read_gdsn(n, [5, 100], [20, 250]) == M[5:24, 100:349]
+                @test readex_gdsn(n, ([3, 1, 300], [400, 2])) == M[[3, 1, 300], [400, 2]]
+                @test apply_gdsn(n, 2, sum) == vec(sum(M; dims=1))
+            end
+            # changes
+            reopen(fn, false) do f
+                n = index_gdsn(f, "x1")
+                append_gdsn(n, Int32[1, 2, 3])
+                @test read_gdsn(n) == [data[1][2]; 1; 2; 3]
+                write_gdsn(n, 1:10)
+                @test read_gdsn(n, [9], [2]) == [9, 10]
+                compression_gdsn(n, "LZ4")
+                @test read_gdsn(n) == 1:10
+            end
+        end
+        # long runs take a few bytes
+        f = create_gds(fn)
+        @test objdesp_gdsn(add_gdsn(f, "x", collect(1:10^6); storage="rle.int64")).size == 20
+        @test_throws InexactError add_gdsn(f, "y", [1.5]; storage="rle.int32")
+        close_gds(f)
+    end
+    # data that do not decode give an error
+    with_gds() do fn
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", Int32[]; storage="rle.int32")
+        s = add_gdsn(f, "s", String[]; storage="rle.string")
+        good, _ = CoreArrayGDS.encode!(n, Int32[5, 5, 5, 5, 5, 1, 9])
+        @test CoreArrayGDS.decode(n, good, 7) == [5, 5, 5, 5, 5, 1, 9]
+        for bad in (good[1:end-1], UInt8[], [0x01], [fill(0xff, 12); 0x00],
+                    [0x81, 0xff, 0x01, 0x00, 0x00, 0x00, 0x00])
+            @test_throws GDSArrayError CoreArrayGDS.decode(n, bad, 7)
+        end
+        @test_throws GDSArrayError CoreArrayGDS.decode(s, [0x00, 0xff, 0x7f, 0x61], 1)
+        close_gds(f)
+    end
+end
+
 @testset "LZ4 without random access" begin
     with_gds() do fn
         f = create_gds(fn)

@@ -2,7 +2,7 @@
 # the decoders in storage.jl / bitpack.jl.
 #
 # Reference: gdsfmt/src/CoreArray dStrGDS.h, dBitGDS.h, dRealGDS.h, dSparse.h,
-# dVLIntGDS.h (the Write paths).
+# dVLIntGDS.h (the Write paths). Run-length encoded arrays are in rle.jl.
 
 """
     encode!(n, A) -> (data, index)
@@ -12,9 +12,6 @@ that depend on the data. `index` holds the checkpoints of variable-length types,
 `nothing` for the other types.
 """
 function encode! end
-
-encode!(n::AbstractGDSArray, ::AbstractArray) = throw(GDSArrayError(
-    "Writing the storage '$(storage_label(n))' is not yet supported"))
 
 # --- fixed-width numbers ---
 encode!(::GDSArray{T}, A::AbstractArray) where {T} =

@@ -8,13 +8,12 @@ r$check("diagnosis", { diagnosis.gds(f, log.only=TRUE); TRUE })
 for (s in EDIT_STORAGES) for (cp in EDIT_COMPRESS) for (op in EDIT_OPS)
 {
     if (!exist.gdsn(f, node_name("keep", s, comp_name(cp)))) next
-    editable <- !grepl("^rle", s)        # not yet supported by Julia
     nm <- node_name(op, s, comp_name(cp))
     if (op == "delete") { r$check(nm, !exist.gdsn(f, nm)); next }
     path <- switch(op, rename = node_name("renamed", s, comp_name(cp)),
         move = paste0("folder2/", nm), nm)
     v <- values(s)
-    if (editable) v <- switch(op, append = c(v, extra(s)), write = rev(v), v)
+    v <- switch(op, append = c(v, extra(s)), write = rev(v), v)
     r$check(paste(nm, "all"), same(read.gdsn(index.gdsn(f, path)), v))
     for (st in c(1L, 65530L, length(v)-20L)) r$check(paste(nm, "from", st),
         same(read.gdsn(index.gdsn(f, path), st, 21L), v[st:(st+20L)]))

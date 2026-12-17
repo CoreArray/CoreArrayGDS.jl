@@ -10,8 +10,6 @@ check_readable(n::AbstractGDSObj) =
 function check_readable(n::AbstractGDSArray)
     n.writer === nothing || throw(GDSObjError("Node '$(full_name(n))' is in " *
         "append/write mode; call readmode_gdsn first"))
-    is_supported(n) || throw(GDSArrayError(
-        "Reading the storage '$(storage_label(n))' is not yet supported"))
     return nothing
 end
 
@@ -129,9 +127,14 @@ function read_block(n::AbstractGDSArray, rng::Vector{UnitRange{Int}})
     return read_all(n)[rng...]
 end
 
-# Whether any range of elements can be read by itself: fixed-width elements,
-# either not compressed or compressed in blocks.
-_can_range_read(n::AbstractGDSArray) = n isa ANY_FIXED && n.pipe isa Union{Nothing,PIPE_RA}
+# Whether any range of elements can be read by itself: fixed-width or run-length
+# encoded elements, either not compressed or compressed in blocks.
+_can_range_read(n::AbstractGDSArray) =
+    n isa Union{ANY_FIXED,GDSRLEArray} && n.pipe isa Union{Nothing,PIPE_RA}
+
+"""Number of bytes of the data of a node, before compression."""
+raw_size(n::AbstractGDSArray) =
+    n.pipe === nothing ? stream_size(n.blocks, n.data_id) : n.pipe.raw_size
 
 """
 A function `(off, len) -> bytes` that reads the decompressed data of a node; for
@@ -145,9 +148,9 @@ function raw_reader(n::AbstractGDSArray)
 end
 
 """
-A function `(e0, m) -> Vector` that decodes `m` consecutive elements of a
-fixed-width node from the 0-based element `e0`, reading only the bytes covering
-them. Bit-packed elements need not begin on a byte boundary.
+A function `(e0, m) -> Vector` that decodes `m` consecutive elements of a node from
+the 0-based element `e0`, reading only the bytes it needs. Bit-packed elements need
+not begin on a byte boundary.
 """
 function span_reader(n::ANY_FIXED)
     raw = raw_reader(n)
@@ -164,7 +167,7 @@ end
 # Read a Cartesian selection by fetching, for each selected combination of the
 # outer (slow) dimensions, just the span of the first dimension, which is
 # contiguous. Unselected outer slices are never read (gdsfmt: IterRDataEx).
-function read_selected(n::ANY_FIXED, idx::Vector{Vector{Int}}, span)
+function read_selected(n::AbstractGDSArray, idx::Vector{Vector{Int}}, span)
     stride = cumprod([1; n.dim[1:end-1]])
     lo, hi = extrema(idx[1])
     pos = idx[1] .- (lo - 1)                                # positions within the span
@@ -212,7 +215,7 @@ end
 
 function string_index!(n::ANY_VLSTR)
     n.index === nothing || return n.index
-    w = DataWindow(n.blocks, n.data_id)
+    w = DataWindow(raw_reader(n), raw_size(n))
     total = prod(n.dim)
     offsets = Int64[]
     pos = Int64(0)
@@ -223,24 +226,32 @@ function string_index!(n::ANY_VLSTR)
     return n.index = StreamIndex(offsets)
 end
 
-# A sliding window on a stream, to scan it byte by byte in bounded memory
+# A sliding window on the data of a node, to scan them in bounded memory
 mutable struct DataWindow
-    blocks::BlockCollection
-    id::UInt32
+    read::Function                     # (off, len) -> bytes
     size::Int64
-    start::Int64                       # stream offset of buf[1]
+    chunk::Int64                       # bytes read at a time
+    start::Int64                       # offset of buf[1] in the data
     buf::Vector{UInt8}
 end
-DataWindow(bc::BlockCollection, id::UInt32) = DataWindow(bc, id, stream_size(bc, id), 0, UInt8[])
+DataWindow(read, size::Integer; chunk::Integer = 1 << 20) = DataWindow(read, size, chunk, 0, UInt8[])
+DataWindow(raw::Vector{UInt8}) = DataWindow(identity, length(raw), 0, 0, raw)    # all data
+
+# Make sure that the `len` bytes from the offset `pos` are in the buffer, and return
+# the number of bytes before them in it.
+@inline function locate!(w::DataWindow, pos::Integer, len::Integer)
+    i = pos - w.start
+    return 0 <= i && len <= length(w.buf) - i ? Int(i) : _move_window!(w, Int64(pos), Int64(len))
+end
+@noinline function _move_window!(w::DataWindow, pos::Int64, len::Int64)
+    0 <= pos && len <= w.size - pos || throw(GDSArrayError("Unexpected end of the data"))
+    w.buf = w.read(pos, min(max(len, w.chunk), w.size - pos))
+    w.start = pos
+    return 0
+end
 
 @inline function byte_at(w::DataWindow, pos::Int64)
-    i = pos - w.start
-    if !(0 <= i < length(w.buf))
-        pos < w.size || throw(GDSArrayError("Unexpected end of the string data"))
-        w.start = pos
-        w.buf = stream_bytes_range(w.blocks, w.id, pos, min(Int64(1) << 20, w.size - pos))
-        i = Int64(0)
-    end
+    i = locate!(w, pos, 1)                                  # may replace the buffer
     return w.buf[i+1]
 end
 

@@ -2,7 +2,7 @@
 # part. Everything dispatches on the node type, see types.jl.
 #
 # Reference: gdsfmt/src/CoreArray dStruct.cpp, dStrGDS.h, dBitGDS.h, dRealGDS.h,
-# dSparse.h, dVLIntGDS.h.
+# dSparse.h, dVLIntGDS.h. Run-length encoded arrays are in rle.jl.
 
 # ---------------------------------------------------------------------------
 # Properties of the storage types
@@ -28,12 +28,7 @@ read_type(::GDSSpArray{T}) where {T} = T
 read_type(::GDSVLInt) = Int64
 read_type(::GDSVLUInt) = UInt64
 read_type(::ANY_STRING) = String
-read_type(n::AbstractGDSArray) = throw(GDSArrayError(
-    "Reading the storage '$(storage_label(n))' is not yet supported"))
-
-"""Whether the data of a node can be read."""
-is_supported(::AbstractGDSArray) = true
-is_supported(::GDSRLEArray) = false
+read_type(::GDSRLEArray{T}) where {T} = T
 
 # ---------------------------------------------------------------------------
 # Whole-array decoding
@@ -351,9 +346,9 @@ function decode_vlint_range(sliceread, idxbytes::Vector{UInt8}, sz::Int64,
     return out
 end
 
-# Sparse INDEX: 14-byte entries (Int64 array-index reached, 6-byte byte-position),
-# one per 65536 records. Returns parallel (arrayIndex, bytePos) vectors.
-function _load_sparse_index(idxbytes::Vector{UInt8})
+# INDEX of sparse and run-length encoded arrays: 14-byte entries (Int64 array-index
+# reached, 6-byte byte-position). Returns parallel (arrayIndex, bytePos) vectors.
+function _load_elem_index(idxbytes::Vector{UInt8})
     ne = length(idxbytes) ÷ 14
     ai = Vector{Int64}(undef, ne); bp = Vector{Int64}(undef, ne)
     io = IOBuffer(idxbytes)
@@ -367,13 +362,13 @@ end
     decode_sparse_range(sliceread, idxbytes, sz, e0, m, T) -> Vector{T}
 
 Reconstruct `m` dense elements of a sparse array starting at 0-based element `e0`,
-binary-searching the 64K-record INDEX for the nearest checkpoint ≤ `e0` and
+binary-searching the INDEX (one entry per 64K records) for the nearest checkpoint ≤ `e0` and
 forward-decoding the sparse stream (zero runs + explicit non-zeros) from there.
 Bytes are pulled in chunks via `sliceread` (memory-bounded).
 """
 function decode_sparse_range(sliceread, idxbytes::Vector{UInt8}, sz::Int64,
                              e0::Int, m::Int, ::Type{T}) where {T}
-    ai, bp = _load_sparse_index(idxbytes)
+    ai, bp = _load_elem_index(idxbytes)
     cur_elem = 0; cur_byte = Int64(0)                  # default: start of stream
     lo, hi, best = 1, length(ai), 0                    # largest checkpoint arrIdx ≤ e0
     while lo <= hi
