@@ -192,4 +192,4 @@ under the same license as that work.
 
 ## Also See
 
-[JSeqArray.jl](https://github.com/CoreArray/JSeqArray.jl): data manipulation of whole-genome sequencing variants in Julia
+[SeqArrayGDS.jl](https://github.com/CoreArray/SeqArrayGDS.jl): data manipulation of whole-genome sequencing variants in Julia
