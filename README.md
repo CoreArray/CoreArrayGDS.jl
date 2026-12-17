@@ -4,9 +4,10 @@
 [![Docs](https://img.shields.io/badge/docs-stable-blue.svg)](https://CoreArray.github.io/CoreArrayGDS.jl)
 
 Pure-Julia **reader and writer** for **CoreArray Genomic Data Structure (GDS)**
-files — a from-scratch implementation of the file format behind the
-R/Bioconductor [`gdsfmt`](https://github.com/zhengxwen/gdsfmt) / SNPRelate /
-SeqArray packages, with **no dependency on the CoreArray C++ library**.
+files, the file format behind the R/Bioconductor
+[`gdsfmt`](https://github.com/zhengxwen/gdsfmt) / SNPRelate / SeqArray packages.
+It is a port of the CoreArray C++ library to Julia, and **does not need the C++
+library** itself.
 
 v0.2, renamed from `jugds` in Dec 2026 (v0.1 was `jugds`, an interface to the
 CoreArray C++ library)
@@ -175,6 +176,12 @@ files of one side with the other. These tests run if R and gdsfmt are installed.
 Zheng X, Levine D, Shen J, Gogarten SM, Laurie C, Weir BS (2012). A High-performance Computing Toolset for Relatedness and Principal Component Analysis of SNP Data. *Bioinformatics*. [DOI: 10.1093/bioinformatics/bts606](http://dx.doi.org/10.1093/bioinformatics/bts606).
 
 Zheng X, Gogarten S, Lawrence M, Stilp A, Conomos M, Weir BS, Laurie C, Levine D (2017). SeqArray -- A storage-efficient high-performance data format for WGS variant calls. *Bioinformatics*. [DOI: 10.1093/bioinformatics/btx145](http://dx.doi.org/10.1093/bioinformatics/btx145).
+
+## Use of AI
+
+The Julia code was ported from the author's CoreArray C++ library, the engine of
+gdsfmt, with the help of an AI model (Claude Opus). The tests compare it with gdsfmt
+in both directions.
 
 ## License
 

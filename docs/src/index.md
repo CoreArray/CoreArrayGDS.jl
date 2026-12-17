@@ -2,12 +2,11 @@
 
 *Pure-Julia reader and writer for CoreArray Genomic Data Structure (GDS) files.*
 
-CoreArrayGDS.jl is a from-scratch, pure-Julia implementation of the
-[CoreArray GDS](https://github.com/zhengxwen/gdsfmt) file format — the storage
-format behind the R/Bioconductor packages **gdsfmt**, **SNPRelate** and
-**SeqArray**. It has **no dependency on the CoreArray C++ library**: the binary
-format is implemented natively in Julia, and compression uses the Julia codec
-packages (CodecZlib, CodecLz4, CodecXz).
+CoreArrayGDS.jl is a pure-Julia port of the CoreArray C++ library. It reads and writes
+the [CoreArray GDS](https://github.com/zhengxwen/gdsfmt) file format, the storage
+format behind the R/Bioconductor packages **gdsfmt**, **SNPRelate** and **SeqArray**.
+It **does not need the C++ library** itself: the binary format is implemented in
+Julia, and compression uses the Julia codec packages (CodecZlib, CodecLz4, CodecXz).
 
 ## What is GDS?
 
