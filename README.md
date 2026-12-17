@@ -13,9 +13,9 @@ v0.2, renamed from `jugds` in Dec 2026 (v0.1 was `jugds`, an interface to the
 CoreArray C++ library)
 
 It reads and writes dense numeric arrays, all UTF-8/16/32 string variants,
-sub-byte bit-packed integers, quantized reals, sparse arrays and variable-length
-integers, supports `ZIP`/`LZMA`/`LZ4` compression including the random-access
-`*_ra` block format, and edits files in place. Data are read by seeking, so it
+sub-byte bit-packed integers, quantized reals, sparse and run-length encoded arrays
+and variable-length integers, supports `ZIP`/`LZMA`/`LZ4` compression including the
+random-access `*_ra` block format, and edits files in place. Data are read by seeking, so it
 works on GDS files of hundreds of gigabytes. The tests exchange files with R's
 `gdsfmt` in both directions. See [below](#not-yet-supported) for what is missing.
 
@@ -109,7 +109,7 @@ close_gds(w)                                        # required to complete the f
 Data are written to the file as nodes are added; `close_gds` (or `sync_gds`) writes
 the folders, dimensions and attributes. Pass `storage=` to pick a storage type
 (e.g. `"bit2"`, `"sp.int32"`, `"packedreal16"`, `"fstring16"`) and `compress=` for
-compression (`"ZIP"`, `"ZIP_RA"`, `"LZMA"`, `"LZMA_RA"`, `"LZ4_RA"`), in any
+compression (`"ZIP"`, `"ZIP_RA"`, `"LZMA"`, `"LZMA_RA"`, `"LZ4"`, `"LZ4_RA"`), in any
 combination (e.g. `add_gdsn(w, "geno", g; storage="bit2", compress="LZMA_RA")`).
 
 ### In-place editing
@@ -141,7 +141,7 @@ memory-flat regardless of file size.
   6-bit property-name and 7-bit class-name encodings.
 - Node tree: folders, labels, data (array) nodes, hidden flags.
 - Attributes: scalar/string/array (`CdAny`) values.
-- Storage classes:
+- Storage classes, all that gdsfmt 1.50 has:
   - Dense numeric: `dInt8/dUInt8/…/dInt64/dUInt64` (also 24-bit), `dFloat32/dFloat64`.
   - Strings (UTF-8/16/32): fixed `dFStr8/16/32`, indexed-variable `dStr8/16/32`,
     NUL-terminated `dVStr8/16/32` (UTF-16 surrogate pairs handled).
@@ -150,8 +150,9 @@ memory-flat regardless of file size.
   - Quantized reals: `dPackedReal8/16/24/32` and their unsigned `…U` variants
     (sentinel → `NaN`).
   - Sparse arrays: `dSparseInt8/16/32/64`, `dSparseUInt*`, `dSparseReal32/64`.
+  - Run-length encoded arrays: `dRleUInt8`, `dRleInt32/64`, `dRleReal32/64`, `dRleStr8`.
   - Variable-length integers: `dVL_Int` (zig-zag), `dVL_UInt`.
-- Compression: `ZIP`, `LZMA` and the random-access `ZIP_ra`, `LZ4_ra`, `LZMA_ra`.
+- Compression: `ZIP`, `LZ4`, `LZMA` and the random-access `ZIP_ra`, `LZ4_ra`, `LZMA_ra`.
 
 Verified against `gdsfmt` 1.50.1: `test/crosstest.jl` writes every storage type with
 every compression in R and reads it in Julia, the other way round, and edits the
@@ -163,8 +164,6 @@ files of one side with the other. These tests run if R and gdsfmt are installed.
 
 ## Not yet supported
 
-- Run-length encoded arrays (`dRle*`, added in gdsfmt 1.49.12).
-- `LZ4` compression without random access.
 - Reading a part of a compressed string, sparse or variable-length integer node
   without decompressing all of it.
 - Opening the file linked by a virtual folder.

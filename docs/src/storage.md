@@ -68,6 +68,24 @@ matrices:
 | `"sp.int8"` … `"sp.int64"`, `"sp.uint8"` … | `dSparseInt8` … |
 | `"sp.real32"` / `"sp.real64"` | `dSparseReal32` / `dSparseReal64` |
 
+### Run-length encoded arrays
+
+For data with long runs of the same value, or of numbers at a constant step such as
+`1, 2, 3, ...`: a run takes a few bytes, whatever its length.
+
+| `storage=` | on-disk class |
+|:--|:--|
+| `"rle.uint8"` | `dRleUInt8` |
+| `"rle.int32"` / `"rle.int64"` | `dRleInt32` / `dRleInt64` |
+| `"rle.float32"` / `"rle.float64"` | `dRleReal32` / `dRleReal64` |
+| `"rle.string"` | `dRleStr8` |
+
+```julia
+add_gdsn(f, "chromosome", repeat(["1", "2"]; inner=10^6); storage="rle.string")
+```
+
+In R, they need gdsfmt 1.49.12 or later.
+
 ### Variable-length integers
 
 | `storage=` | on-disk class | encoding |
@@ -86,19 +104,14 @@ type (e.g. compressed bit-packed genotypes).
 | `"ZIP_RA"`  | DEFLATE, block-indexed | yes |
 | `"LZMA"`    | xz / LZMA | no |
 | `"LZMA_RA"` | LZMA, block-indexed | yes |
+| `"LZ4"`     | LZ4 | no |
 | `"LZ4_RA"`  | LZ4, block-indexed | yes |
 
 The `*_RA` ("random access") variants compress in independent blocks, allowing
 slice reads of compressed arrays. They are the recommended choice for large
-data. (Non-RA `"LZ4"` is not supported — use `"LZ4_RA"`.)
+data.
 
 ```julia
 # typical genomics layout: 2-bit genotypes, LZMA random-access compression
 add_gdsn(f, "genotype", geno; storage="bit2", compress="LZMA_RA")
 ```
-
-## Not yet supported
-
-- Run-length encoded arrays (`"rle.int32"`, ..., added in gdsfmt 1.49.12): such
-  nodes are shown, but their data cannot be read or written.
-- Non-RA `"LZ4"` compression.

@@ -118,8 +118,8 @@ read_gdsn(m, [2, 1], [-1, -1])   # from (2,1) to the end
 
 `readex_gdsn` (the equivalent of R's `readex.gdsn`) reads a *per-dimension
 selection* — one selector per dimension, each a `Bool` mask, a vector of indices,
-or `nothing` for "all". For fixed-width elements (uncompressed or `*_ra`) it reads
-only the *selected* slices (skipping unselected ones, like gdsfmt's
+or `nothing` for "all". For fixed-width or run-length encoded elements
+(uncompressed or `*_ra`) it reads only the *selected* slices (skipping unselected ones, like gdsfmt's
 `IterRDataEx`); for other nodes it reads the bounding region and selects in
 memory:
 
@@ -132,8 +132,8 @@ readex_gdsn(m, ([false,true,false], nothing))                # all of row 2
 ### Applying a function over a margin
 
 `apply_gdsn` iterates a margin (R's `apply.gdsn`). Over the last dimension of an
-array with fixed-width elements, it reads a few slices at a time, so the whole
-array is never held in memory.
+array with fixed-width or run-length encoded elements, it reads a few slices at a
+time, so the whole array is never held in memory.
 `clusterapply_gdsn` is the parallel version (R's `clusterApply.gdsn`), using
 Julia threads — start Julia with `-t N`:
 

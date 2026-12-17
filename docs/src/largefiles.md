@@ -24,7 +24,7 @@ To read just part of a large array, use the `start`/`count` arguments of
 [`read_gdsn`](@ref). Only that part is read from the file, except in these cases,
 where the whole node is read and decompressed first:
 
-- nodes compressed without random access (`ZIP`, `LZMA`);
+- nodes compressed without random access (`ZIP`, `LZMA`, `LZ4`);
 - compressed nodes of variable-length types: strings other than `fstring`, sparse
   arrays, `vl_int` and `vl_uint`.
 

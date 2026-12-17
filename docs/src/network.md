@@ -97,6 +97,10 @@ cached per node so later sub-block reads scan only forward from the nearest
 checkpoint. These indexes are written into files CoreArrayGDS creates, so gdsfmt/R can
 random-access large CoreArrayGDS-written variable-length arrays too.
 
+Run-length encoded arrays (`dRle*`) have such an index as well, and are read in part
+whatever their dimensions, uncompressed or `*_ra`-compressed, by `read_gdsn`,
+`readex_gdsn` and `apply_gdsn`.
+
 !!! note "Use the random-access codecs"
     Non-`_ra` compression (e.g. `ZIP`, `LZMA`, `LZ4`) stores the data as one
     stream that can only be decoded from the beginning, so a sub-block read of a
