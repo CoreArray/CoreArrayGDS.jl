@@ -233,8 +233,8 @@ Base.@kwdef mutable struct GDSFixedStr{T} <: AbstractGDSArray
 end
 
 """
-Byte offsets of every `STR_STRIDE`-th string of an uncompressed string node, built
-on the first partial read (C++ `CdStreamIndex`).
+Byte offsets of every `STR_STRIDE`-th string of a node, as far as it has been read
+in part (C++ `CdStreamIndex`).
 """
 struct StreamIndex
     pos::Vector{Int64}

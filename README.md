@@ -164,8 +164,6 @@ files of one side with the other. These tests run if R and gdsfmt are installed.
 
 ## Not yet supported
 
-- Reading a part of a compressed string, sparse or variable-length integer node
-  without decompressing all of it.
 - Opening the file linked by a virtual folder.
 
 ## Citation

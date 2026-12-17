@@ -110,27 +110,32 @@ end
 """Read the block given by one range per dimension."""
 function read_block(n::AbstractGDSArray, rng::Vector{UnitRange{Int}})
     any(isempty, rng) && return Array{read_type(n)}(undef, length.(rng)...)
-    if _can_range_read(n)
-        stride = cumprod([1; n.dim[1:end-1]])
-        lo = sum((first.(rng) .- 1) .* stride)
-        hi = sum((last.(rng) .- 1) .* stride)
-        total = prod(length, rng)
-        if hi - lo + 1 == total                 # contiguous on disk: a single span
-            flat = span_reader(n)(lo, total)
-            return length(rng) == 1 ? flat : reshape(flat, length.(rng)...)
-        end
+    total = prod(length, rng)
+    # compressed as a whole, or all data are needed and decoding them at once is faster
+    if !_can_seek(n) || (total == prod(n.dim) && !_can_range_read(n))
+        return read_all(n)[rng...]
+    end
+    stride = cumprod([1; n.dim[1:end-1]])
+    lo = sum((first.(rng) .- 1) .* stride)
+    hi = sum((last.(rng) .- 1) .* stride)
+    if hi - lo + 1 == total                     # contiguous on disk: a single span
+        flat = _can_range_read(n) ? span_reader(n)(lo, total) : read_range(n, lo, total)
+        return length(rng) == 1 ? flat : reshape(flat, length.(rng)...)
+    elseif _can_range_read(n)
         # e.g. a few rows of a wide matrix: skip the data between the columns
         return read_selected(n, collect.(rng), span_reader(n))
-    elseif length(n.dim) == 1 && n.pipe === nothing && has_checkpoints(n)
-        return read_range(n, first(rng[1]) - 1, length(rng[1]))
     end
-    return read_all(n)[rng...]
+    # only from front to back: read whole slices of the last dimension
+    slices = read_range(n, (first(rng[end]) - 1) * stride[end], length(rng[end]) * stride[end])
+    return reshape(slices, n.dim[1:end-1]..., :)[rng[1:end-1]..., :]
 end
 
-# Whether any range of elements can be read by itself: fixed-width or run-length
-# encoded elements, either not compressed or compressed in blocks.
-_can_range_read(n::AbstractGDSArray) =
-    n isa Union{ANY_FIXED,GDSRLEArray} && n.pipe isa Union{Nothing,PIPE_RA}
+# Whether the data can be read in part: not compressed, or compressed in blocks
+_can_seek(n::AbstractGDSArray) = n.pipe isa Union{Nothing,PIPE_RA}
+
+# Whether any range of elements can be read by itself: elements of fixed width or
+# run-length encoded. The other types are read from a position before the range.
+_can_range_read(n::AbstractGDSArray) = n isa Union{ANY_FIXED,GDSRLEArray} && _can_seek(n)
 
 """Number of bytes of the data of a node, before compression."""
 raw_size(n::AbstractGDSArray) =
@@ -185,47 +190,42 @@ function read_selected(n::AbstractGDSArray, idx::Vector{Vector{Int}}, span)
 end
 
 # ---------------------------------------------------------------------------
-# 1-D variable-length types: seek to the nearest checkpoint and decode from there
+# Variable-length types: decode from the nearest known position before the range
 # ---------------------------------------------------------------------------
 
-"""Whether `read_range` can be used for an uncompressed node."""
-has_checkpoints(::AbstractGDSArray) = false
-has_checkpoints(n::Union{ANY_VLINT,GDSSpArray}) = n.index_id != 0
-has_checkpoints(::ANY_VLSTR) = true
-
-"""Read `m` elements of a 1-D node from the 0-based element `e0`."""
+"""Read `m` elements of a node from the 0-based element `e0`."""
 read_range(n::ANY_VLINT, e0::Int, m::Int) =
-    decode_vlint_range(raw_reader(n), stream_bytes(n.blocks, n.index_id),
-                       stream_size(n.blocks, n.data_id), e0, m, n isa GDSVLInt)
+    decode_vlint_range(raw_reader(n), checkpoints(n), raw_size(n), e0, m, n isa GDSVLInt)
 read_range(n::GDSSpArray{T}, e0::Int, m::Int) where {T} =
-    decode_sparse_range(raw_reader(n), stream_bytes(n.blocks, n.index_id),
-                        stream_size(n.blocks, n.data_id), e0, m, T)
-
-# Strings have no checkpoints of the type above. The offset of every
-# `STR_STRIDE`-th string is found on the first use, and kept in the node.
-const STR_STRIDE = 256
+    decode_sparse_range(DataWindow(raw_reader(n), raw_size(n)), checkpoints(n), e0, m, T)
 
 function read_range(n::ANY_VLSTR, e0::Int, m::Int)
-    pos = string_index!(n).pos
-    k, skip_n = divrem(e0, STR_STRIDE)
-    k_end = cld(e0 + m, STR_STRIDE)                         # first checkpoint not needed
-    lo = pos[k+1]
-    hi = k_end < length(pos) ? pos[k_end+1] : stream_size(n.blocks, n.data_id)
-    bytes = stream_bytes_range(n.blocks, n.data_id, lo, hi - lo)
-    return decode(n, bytes, skip_n + m)[skip_n+1:end]
+    raw = raw_reader(n)
+    w = DataWindow(raw, raw_size(n))
+    lo = string_offset!(n, w, e0)
+    hi = string_offset!(n, w, e0 + m)
+    return decode(n, raw(lo, hi - lo), m)
 end
 
-function string_index!(n::ANY_VLSTR)
-    n.index === nothing || return n.index
-    w = DataWindow(raw_reader(n), raw_size(n))
-    total = prod(n.dim)
-    offsets = Int64[]
-    pos = Int64(0)
-    for i in 0:total-1
-        i % STR_STRIDE == 0 && push!(offsets, pos)
-        i < total - 1 && (pos = skip_string(n, w, pos))
+# The checkpoints stored in the file, empty if there are none
+checkpoints(n::AbstractGDSArray) =
+    n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
+
+# Strings have no checkpoints in the file. The offset of every `STR_STRIDE`-th one
+# is kept in the node once a read has passed it.
+const STR_STRIDE = 256
+
+"""Byte offset of the string `e` (from 0) in the data of the node."""
+function string_offset!(n::ANY_VLSTR, w, e::Int)
+    n.index === nothing && (n.index = StreamIndex(Int64[0]))
+    known = n.index.pos
+    k = min(e ÷ STR_STRIDE, length(known) - 1)
+    pos = known[k+1]
+    for i in k*STR_STRIDE+1:e
+        pos = skip_string(n, w, pos)
+        i == length(known) * STR_STRIDE && push!(known, pos)
     end
-    return n.index = StreamIndex(offsets)
+    return pos
 end
 
 # A sliding window on the data of a node, to scan them in bounded memory
@@ -236,7 +236,7 @@ mutable struct DataWindow
     start::Int64                       # offset of buf[1] in the data
     buf::Vector{UInt8}
 end
-DataWindow(read, size::Integer; chunk::Integer = 1 << 20) = DataWindow(read, size, chunk, 0, UInt8[])
+DataWindow(read, size::Integer; chunk::Integer = 1 << 16) = DataWindow(read, size, chunk, 0, UInt8[])
 DataWindow(raw::Vector{UInt8}) = DataWindow(identity, length(raw), 0, 0, raw)    # all data
 
 # Make sure that the `len` bytes from the offset `pos` are in the buffer, and return

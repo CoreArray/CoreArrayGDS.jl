@@ -86,15 +86,19 @@ decompressed only once (which gdsfmt's forward-only RA reader cannot do).
 The *variable-length* storage types — variable-length integers (`dVL_Int`,
 `dVL_UInt`), sparse arrays (`dSparse*`) and variable strings (`dStr*`, `dVStr*`)
 — have no fixed per-element stride, so they cannot be byte-ranged directly.
-Following gdsfmt, CoreArrayGDS gives them *coarse* random access for 1-D uncompressed
-nodes: varint and sparse carry an on-disk checkpoint index (one entry per 65536
-records, the byte position of that boundary), and a `read_gdsn(start, count)`
-seeks to the nearest checkpoint and forward-decodes only the requested range
-rather than the whole stream. Variable strings build an equivalent in-memory
-checkpoint index on first access (the analogue of gdsfmt's `CdStreamIndex`),
-cached per node so later sub-block reads scan only forward from the nearest
-checkpoint. These indexes are written into files CoreArrayGDS creates, so gdsfmt/R can
-random-access large CoreArrayGDS-written variable-length arrays too.
+Following gdsfmt, CoreArrayGDS gives them *coarse* random access, uncompressed or
+`*_ra`-compressed: varint and sparse carry an on-disk checkpoint index (one entry
+per 65536 records, the byte position of that boundary), and a
+`read_gdsn(start, count)` seeks to the nearest checkpoint and forward-decodes only
+the requested range rather than the whole stream. Of an array with several
+dimensions, whole slices of the last dimension are decoded. The on-disk indexes are
+written into files CoreArrayGDS creates, so gdsfmt/R can random-access large
+CoreArrayGDS-written variable-length arrays too.
+
+Variable strings have no index on disk. The positions of the strings passed by a
+read are kept in memory (the analogue of gdsfmt's `CdStreamIndex`), so reading a
+node from front to back is cheap, but the first read near the end has to scan the
+data before it.
 
 Run-length encoded arrays (`dRle*`) have such an index as well, and are read in part
 whatever their dimensions, uncompressed or `*_ra`-compressed, by `read_gdsn`,

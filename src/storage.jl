@@ -305,9 +305,9 @@ are pulled in chunks via `sliceread(off, len)` (so it stays memory-bounded);
 function decode_vlint_range(sliceread, idxbytes::Vector{UInt8}, sz::Int64,
                             e0::Int, m::Int, signed::Bool)
     idx = _load_vlint_index(idxbytes)
-    b = e0 >> 16                                   # 64K block containing e0
+    b = min(e0 >> 16, length(idx))                 # last checkpoint before e0
     start_elem = b << 16
-    start_byte = (b == 0 || b > length(idx)) ? Int64(0) : idx[b]
+    start_byte = b == 0 ? Int64(0) : idx[b]
     skipn = e0 - start_elem                         # elements to discard before e0
     need = skipn + m
     T = signed ? Int64 : UInt64
@@ -359,60 +359,44 @@ function _load_elem_index(idxbytes::Vector{UInt8})
 end
 
 """
-    decode_sparse_range(sliceread, idxbytes, sz, e0, m, T) -> Vector{T}
+    decode_sparse_range(w, idxbytes, e0, m, T) -> Vector{T}
 
 Reconstruct `m` dense elements of a sparse array starting at 0-based element `e0`,
-binary-searching the INDEX (one entry per 64K records) for the nearest checkpoint ≤ `e0` and
-forward-decoding the sparse stream (zero runs + explicit non-zeros) from there.
-Bytes are pulled in chunks via `sliceread` (memory-bounded).
+decoding forward from the last checkpoint of the INDEX (one entry per 64K records)
+that is not after `e0`. The data are read through the `DataWindow` `w`, so the
+memory is bounded.
 """
-function decode_sparse_range(sliceread, idxbytes::Vector{UInt8}, sz::Int64,
-                             e0::Int, m::Int, ::Type{T}) where {T}
+function decode_sparse_range(w, idxbytes::Vector{UInt8}, e0::Int, m::Int, ::Type{T}) where {T}
     ai, bp = _load_elem_index(idxbytes)
-    cur_elem = 0; cur_byte = Int64(0)                  # default: start of stream
-    lo, hi, best = 1, length(ai), 0                    # largest checkpoint arrIdx ≤ e0
-    while lo <= hi
-        mid = (lo + hi) >>> 1
-        if ai[mid] <= e0
-            best = mid; lo = mid + 1
-        else
-            hi = mid - 1
-        end
-    end
-    best > 0 && (cur_elem = Int(ai[best]); cur_byte = bp[best])
-
+    k = searchsortedlast(ai, e0)
+    e, pos = k == 0 ? (Int64(0), Int64(0)) : (ai[k], bp[k])
     out = zeros(T, m)
-    target = e0 + m
-    esz = sizeof(T)
-    CHUNK = 1 << 16
-    buf = sliceread(cur_byte, Int(min(CHUNK, sz - cur_byte)))
-    nextpos = cur_byte + length(buf); bi = 1
-    # ensure ≥ k bytes available from bi (stitching across chunk boundaries)
-    ensure! = k -> begin
-        if bi + k - 1 > length(buf)
-            rem = buf[bi:end]
-            take = Int(min(CHUNK, sz - nextpos))
-            buf = vcat(rem, sliceread(nextpos, take)); nextpos += take; bi = 1
-        end
-    end
-    @inbounds while cur_elem < target
-        ensure!(2)
-        n16 = UInt16(buf[bi]) | (UInt16(buf[bi+1]) << 8); bi += 2
-        if n16 == 0x0000                               # explicit non-zero value follows
-            ensure!(esz)
-            v = _reinterpret_le(T, buf[bi:bi+esz-1], 1)[1]; bi += esz
-            (cur_elem >= e0) && (out[cur_elem - e0 + 1] = v)
-            cur_elem += 1
-        elseif n16 == 0xFFFF                            # big zero run: 6-byte count
-            ensure!(GDS_POS_SIZE)
-            z = Int64(0)
-            for s in 0:GDS_POS_SIZE-1; z |= Int64(buf[bi+s]) << (8s); end
-            bi += GDS_POS_SIZE
-            cur_elem += Int(z)
-        else                                           # n16 zeros
-            cur_elem += Int(n16)
+    while e < e0 + m && pos < w.size
+        nzero = _le_int(w, pos, 2)
+        pos += 2
+        if nzero == 0                                  # an explicit value follows
+            if e >= e0
+                o = locate!(w, pos, sizeof(T))
+                out[e-e0+1] = ltoh(only(reinterpret(T, view(w.buf, o+1:o+sizeof(T)))))
+            end
+            pos += sizeof(T)
+            e += 1
+        elseif nzero == 0xFFFF                         # a 6-byte number of zeros follows
+            e += _le_int(w, pos, GDS_POS_SIZE)
+            pos += GDS_POS_SIZE
+        else
+            e += nzero
         end
     end
     return out
 end
 
+# The `n`-byte little-endian integer at the offset `pos`
+@inline function _le_int(w, pos::Int64, n::Int)
+    o = locate!(w, pos, n)
+    v = Int64(0)
+    for i in 1:n
+        v |= Int64(w.buf[o+i]) << (8 * (i - 1))
+    end
+    return v
+end

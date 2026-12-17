@@ -230,6 +230,51 @@ end
     end
 end
 
+@testset "parts of variable-length data" begin
+    with_gds() do fn
+        N = 180_000                                          # several checkpoints and blocks
+        ints = [(i * 7919) % 100_000 - 50_000 for i in 1:N]
+        data = ["vl_int" => ints, "vl_uint" => abs.(ints),
+                "sp.int32" => [i % 5 == 0 || 70_000 < i < 140_000 ? 0 : i for i in 1:N],
+                "sp.real64" => [i % 3 == 0 ? i / 7 : 0.0 for i in 1:N],
+                "string" => ["s$i" * "é中"^(i % 3) for i in 1:N],
+                "cstring" => [i % 4 == 0 ? "" : "c$i" for i in 1:N],
+                "string16" => ["u$(i)中" for i in 1:N]]
+        compress = ("", "ZIP", "ZIP_RA", "LZMA_RA", "LZ4_RA")
+        dims = [(N,), (300, N ÷ 300), (2, 90, N ÷ 180)]
+        f = create_gds(fn)
+        for (s, v) in data, c in compress, d in dims
+            add_gdsn(f, join((s, c, length(d)), "_"), reshape(v, d); storage=s, compress=c)
+        end
+        close_gds(f)
+        rng = MersenneTwister(1)
+        reopen(fn) do f
+            for (s, v) in data, c in compress, d in dims
+                n = index_gdsn(f, join((s, c, length(d)), "_"))
+                A = reshape(v, d)
+                # the end first, as the positions before it are not known yet
+                last_dim = fill(:, length(d) - 1)
+                @test read_gdsn(n, [ones(Int, length(d) - 1); d[end]], [d[1:end-1]...; 1]) ==
+                    A[last_dim..., d[end]:d[end]]
+                for k in 1:6
+                    r = map(x -> (a = rand(rng, 1:x); a:rand(rng, a:min(x, a + 500))), d)
+                    k <= 3 && (r = (axes(A)[1:end-1]..., r[end]))        # whole slices
+                    @test read_gdsn(n, collect(first.(r)), collect(length.(r))) == A[r...]
+                end
+                sel = map(x -> sort(rand(rng, 1:x, 3)), d)
+                @test readex_gdsn(n, sel) == A[sel...]
+                @test read_gdsn(n, ones(Int, length(d)), fill(-1, length(d))) == A
+            end
+            # without checkpoints in the file: decoded from the start
+            for s in ("vl_int", "sp.int32")
+                n = index_gdsn(f, s * "_ZIP_RA_1")
+                n.index_id = 0
+                @test read_gdsn(n, [150_001], [9]) == Dict(data)[s][150_001:150_009]
+            end
+        end
+    end
+end
+
 @testset "decompressed blocks are kept" begin
     with_gds() do fn
         a = Int32.(1:300_000)                                # 5 blocks of 256K

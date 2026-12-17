@@ -214,7 +214,7 @@ decode(::GDSRLEArray{T}, raw::Vector{UInt8}, total::Int) where {T} =
 
 function span_reader(n::GDSRLEArray{T}) where {T}
     index = n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
-    window = DataWindow(raw_reader(n), raw_size(n); chunk = 1 << 16)
+    window = DataWindow(raw_reader(n), raw_size(n))
     c = RLECursor{T}(window, prod(n.dim), index)
     return (e0, m) -> rle_read!(Vector{T}(undef, m), c, e0)
 end

@@ -21,12 +21,9 @@ Opening a 200 MB file allocates on the order of kilobytes; reading a small node
 allocates a few hundred bytes. The same holds at 200 GB.
 
 To read just part of a large array, use the `start`/`count` arguments of
-[`read_gdsn`](@ref). Only that part is read from the file, except in these cases,
-where the whole node is read and decompressed first:
-
-- nodes compressed without random access (`ZIP`, `LZMA`, `LZ4`);
-- compressed nodes of variable-length types: strings other than `fstring`, sparse
-  arrays, `vl_int` and `vl_uint`.
+[`read_gdsn`](@ref). Only that part is read from the file, except for nodes
+compressed without random access (`ZIP`, `LZMA`, `LZ4`): the whole node is read and
+decompressed first.
 
 Data with random-access compression are stored in blocks, usually of 256 KB. The
 blocks decompressed last are kept in memory, at most 32 MB for a file, so reading a
@@ -69,7 +66,7 @@ cleanup_gds("huge.gds")    # memory-flat, even for a 100 GB file
 | Operation | Memory used |
 |:--|:--|
 | `open_gds` (read or edit) | block table + node tree (metadata only) |
-| `read_gdsn` | the requested node / sub-block (exceptions above), and at most 32 MB of decompressed blocks |
+| `read_gdsn` | the requested node / sub-block (exception above), and at most 32 MB of decompressed blocks |
 | `add_gdsn` / `delete_gdsn` | the affected node + its parent's directory |
 | `cleanup_gds` | one fixed-size streaming buffer |
 
