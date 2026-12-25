@@ -52,7 +52,9 @@ end
 """
     sync_gds(file)
 
-Write pending changes to disk without closing the file.
+Write pending changes to disk without closing the file. A node in write mode (see
+[`append_gdsn`](@ref)) is not completed: it is an empty node in the file until
+[`readmode_gdsn`](@ref) or [`close_gds`](@ref) is called.
 """
 function sync_gds(f::GDSFile)
     f.readonly && return nothing
