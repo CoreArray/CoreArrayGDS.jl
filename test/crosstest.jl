@@ -238,6 +238,7 @@ function edit_from_r(fn)
     end
     rename_gdsn(index_gdsn(f, "folder"), "folder2")
     rename_gdsn(index_gdsn(f, "file2"), "file3")
+    compression_gdsn(index_gdsn(f, "file3"), "LZMA_RA")
     for name in ("folder2", "file", "file3", "virtual")
         put_attr_gdsn(index_gdsn(f, name), "added", "yes")
     end

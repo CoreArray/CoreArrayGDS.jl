@@ -105,6 +105,34 @@ end
     end
 end
 
+@testset "compression of file nodes" begin
+    with_gds() do fn
+        payload, out = fn * ".in", fn * ".out"
+        for content in (repeat("some text", 100_000), "")
+            write(payload, content)
+            methods = ["", "ZIP", "ZIP_RA", "LZ4", "LZ4_RA", "LZMA", "LZMA_RA"]
+            f = create_gds(fn)
+            for from in methods, to in methods
+                addfile_gdsn(f, "$from-$to", payload; compress=from)
+            end
+            close_gds(f)
+            reopen(fn, false) do f
+                for from in methods, to in methods
+                    compression_gdsn(index_gdsn(f, "$from-$to"), to)
+                end
+            end
+            reopen(fn) do f
+                for from in methods, to in methods
+                    n = index_gdsn(f, "$from-$to")
+                    @test uppercase(objdesp_gdsn(n).encoder) == to
+                    @test read(getfile_gdsn(n, out), String) == content
+                end
+                @test_throws GDSFileError compression_gdsn(index_gdsn(f, "ZIP-ZIP"), "")
+            end
+        end
+    end
+end
+
 @testset "checkpoints follow the data" begin
     # they were left as they were by write_gdsn: partial reads returned wrong values
     with_gds() do fn

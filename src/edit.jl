@@ -115,10 +115,12 @@ end
 function getfile_gdsn(obj::AbstractGDSObj, filename::AbstractString)
     obj isa GDSStreamContainer ||
         throw(GDSObjError("getfile_gdsn: '$(full_name(obj))' is not a file node"))
-    raw = obj.data_id == 0 ? UInt8[] : stream_bytes(obj.blocks, obj.data_id)
-    write(filename, decompress(obj.pipe, raw))
+    write(filename, _file_bytes(obj))
     return filename
 end
+
+_file_bytes(n::GDSStreamContainer) =
+    n.data_id == 0 ? UInt8[] : decompress(n.pipe, stream_bytes(n.blocks, n.data_id))
 
 # ---------------------------------------------------------------------------
 # Data
@@ -159,11 +161,23 @@ function write_gdsn(obj::AbstractGDSObj, val)
     return obj
 end
 
-"""Change a node's compression (`""`, `"ZIP"`, `"ZIP_RA"`, `"LZMA_RA"`, …); the data are re-encoded."""
+"""
+Change the compression of an array or a file node (`""`, `"ZIP"`, `"ZIP_RA"`,
+`"LZMA_RA"`, …); the data are written again.
+"""
 function compression_gdsn(obj::AbstractGDSObj, compress::AbstractString = "")
-    n = _array(obj, "compression_gdsn")
     P = resolve_compress(compress)
-    set_changed!(set_data!(n, read_gdsn(n), P))
+    if obj isa GDSStreamContainer
+        check_writable(obj, "compression_gdsn")
+        bytes, pipe = compress_data(P, _file_bytes(obj))
+        obj.data_id == 0 && (obj.data_id = reserve_id!(obj.blocks))
+        write_stream!(obj.blocks, obj.data_id, bytes)
+        obj.pipe = pipe
+    else
+        n = _array(obj, "compression_gdsn")
+        set_data!(n, read_gdsn(n), P)
+    end
+    set_changed!(obj)
     return obj
 end
 
