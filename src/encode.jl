@@ -32,9 +32,10 @@ function encode!(n::GDSPackedReal{T}, A::AbstractArray) where {T}
     io = IOBuffer()
     inv = 1.0 / n.scale
     for v in A
-        iv = isnan(v) ? missing_val :
-             clamp(round(Int64, (Float64(v) - n.offset) * inv), lo, hi)
-        _write_int_n(io, iv, nbit, signed)
+        # ties are rounded away from zero, as by round() in C
+        x = round((Float64(v) - n.offset) * inv, RoundNearestTiesAway)
+        # a value that cannot be stored becomes NaN: out of range, infinite or NaN
+        _write_int_n(io, lo <= x <= hi ? Int64(x) : missing_val, nbit, signed)
     end
     return take!(io), nothing
 end

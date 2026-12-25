@@ -258,6 +258,29 @@ end
     end
 end
 
+@testset "packed reals are rounded as in gdsfmt" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        for b in (8, 16, 24, 32), u in ("", "u")
+            lo, hi = u == "" ? (-2.0^(b - 1) + 1, 2.0^(b - 1) - 1) : (0.0, 2.0^b - 2)
+            n = add_gdsn(f, "p$b$u", Float64[]; storage="packedreal$b$u")
+            n.scale = 1.0
+            # ties away from zero, and NaN for what cannot be stored
+            x = [0.5, 1.5, 2.5, 0.49, lo, lo - 0.4, hi, hi + 0.4]
+            y = [1.0, 2.0, 3.0, 0.0, lo, lo, hi, hi]
+            write_gdsn(n, x)
+            @test read_gdsn(n) == y
+            write_gdsn(n, [lo - 0.5 - (u == "u"), hi + 0.5, lo - 1, hi + 1, 1e300, -1e300, Inf, -Inf, NaN])
+            @test all(isnan, read_gdsn(n))
+            write_gdsn(n, [-0.5, -1.5, -2.5])
+            @test isequal(read_gdsn(n), u == "" ? [-1.0, -2.0, -3.0] : fill(NaN, 3))
+        end
+        n = add_gdsn(f, "scaled", [0.005, 2.55, 300]; storage="packedreal8u")
+        @test isequal(read_gdsn(n), [0.01, NaN, NaN])                  # 255 stands for NaN
+        close_gds(f)
+    end
+end
+
 @testset "closing completes appended data" begin
     with_gds() do fn
         f = create_gds(fn)
