@@ -3,7 +3,8 @@
 # A node may carry a PIPE coder: "ZIP"/"ZIP_ra" (DEFLATE), "LZ4"/"LZ4_ra",
 # "LZMA"/"LZMA_ra" (xz). The `_ra` variants compress in independent blocks and
 # keep a block index for random access. We use Julia codec packages for the
-# underlying DEFLATE/LZ4/LZMA, and implement the `_ra` block framing here.
+# underlying DEFLATE/LZ4/LZMA, and implement the `_ra` block framing. This file is
+# about the options and decompression, compress.jl about compression.
 #
 # Reference: gdsfmt/src/CoreArray/dFile.cpp (CdPipeZIP, ..., CdPipeXZ_RA) and
 # dStream.cpp (CdRA_Read, CdRA_Write, magic headers, SIZE_RA_BLOCK_HEADER).
@@ -56,18 +57,25 @@ const PIPE_TYPES = Dict{String,DataType}(coder_name(T) => T for T in
     (PipeZIP, PipeZRA, PipeLZ4, PipeLZ4RA, PipeXZ, PipeXZ_RA))
 
 # Names of `level` and `block_size` in a compression option
-const LEVEL_NAMES = ("min", "fast", "def", "max", "ultra", "ultra_max")
+const ZIP_LEVEL_NAMES = ("min", "fast", "def", "max")
+const LZ4_LEVEL_NAMES = ("min", "fast", "hc", "max")
+const XZ_LEVEL_NAMES = ("min", "fast", "def", "max", "ultra", "ultra_max")
 const RA_BKSIZE_NAMES = ("16K", "32K", "64K", "128K", "256K", "512K", "1M", "2M", "4M", "8M")
 const LZ4_BKSIZE_NAMES = ("64K", "256K", "1M", "4M")
+
+level_names(::Type{<:Union{PipeZIP,PipeZRA}}) = ZIP_LEVEL_NAMES
+level_names(::Type{<:Union{PipeLZ4,PipeLZ4RA}}) = LZ4_LEVEL_NAMES
+level_names(::Type{<:Union{PipeXZ,PipeXZ_RA}}) = XZ_LEVEL_NAMES
+bksize_names(::Type{<:AbstractPipeMgrItem}) = ()
+bksize_names(::Type{<:PIPE_RA}) = RA_BKSIZE_NAMES
+bksize_names(::Type{PipeLZ4}) = LZ4_BKSIZE_NAMES
 
 """The compression option that a pipe stands for, e.g. "LZMA_RA.def:256K"."""
 coder_param(::Nothing) = ""
 coder_param(p::PipeUnknown) = p.coder
-function coder_param(p::AbstractPipeMgrItem)
-    level = p isa Union{PipeLZ4,PipeLZ4RA} && p.level == 2 ? "hc" :
-            get(LEVEL_NAMES, p.level + 1, "")
-    sizes = p isa PIPE_RA ? RA_BKSIZE_NAMES : p isa PipeLZ4 ? LZ4_BKSIZE_NAMES : ()
-    bksize = get(sizes, p.block_size + 1, "")
+function coder_param(p::T) where {T<:AbstractPipeMgrItem}
+    level = get(level_names(T), p.level + 1, "")
+    bksize = get(bksize_names(T), p.block_size + 1, "")
     return uppercase(coder_name(p)) * (isempty(level) ? "" : "." * level) *
            (isempty(bksize) ? "" : ":" * bksize)
 end
@@ -79,81 +87,54 @@ function pipe_for(coder::AbstractString, raw_size, cmp_size, level, block_size)
     return T(raw_size, cmp_size, level, block_size)
 end
 
-const CL_MIN = 0            # TLevel clMin: data stored without compression (dStream.h)
+const CL_MIN = 0            # TLevel clMin: LZ4 stores the data without compression (dStream.h)
+const CL_FAST = 1           # TLevel clFast
 const CL_DEFAULT = 2        # TLevel clDefault
-const RA_BKSIZE_64K  = 2    # TBlockSize ra64KB
+const CL_ULTRA = 4          # TLevel clUltra, LZMA only
 const RA_BKSIZE_256K = 4    # TBlockSize ra256KB (raDefault)
 const LZ4_BKSIZE_256K = 1   # TLZ4Chunk bs256KB (bsDefault)
 
-"""The block-size category (PIPE_BKSIZE) used for writing; -1 without blocks."""
+"""The block-size category (PIPE_BKSIZE) used if none is given; -1 without blocks."""
 default_bksize(::Type{<:AbstractPipeMgrItem}) = -1
 default_bksize(::Type{<:PIPE_RA}) = RA_BKSIZE_256K
-default_bksize(::Type{PipeLZ4RA}) = RA_BKSIZE_64K
 default_bksize(::Type{PipeLZ4}) = LZ4_BKSIZE_256K
 
-"""
-    resolve_compress(opt) -> pipe type or nothing
+"""The pipe with the default level and block size where the file does not give them."""
+function with_defaults(p::T) where {T<:AbstractPipeMgrItem}
+    level = 0 <= p.level < length(level_names(T)) ? p.level : CL_DEFAULT
+    block_size = 0 <= p.block_size < length(bksize_names(T)) ? p.block_size : default_bksize(T)
+    return T(p.raw_size, p.cmp_size, level, block_size)
+end
+with_defaults(p::PipeUnknown) =
+    throw(RecodeStreamError("Unsupported compression coder '$(p.coder)'"))
 
-Map an R-style `compress=` option (e.g. "ZIP_RA", "LZMA", "lz4_ra.max") to its
-pipe type. Returns `nothing` for an empty option.
+"""
+    resolve_compress(opt) -> pipe or nothing
+
+The pipe that an R-style `compress=` option stands for, without data: a coder, e.g.
+"ZIP_RA", which can be followed by a level and a block size as in "LZMA_RA.max:1M".
+The case does not matter. Returns `nothing` for an empty option.
 """
 function resolve_compress(opt::AbstractString)
     isempty(opt) && return nothing
-    base = uppercase(split(opt, '.')[1])   # drop level suffix (.max etc.)
-    for (coder, T) in PIPE_TYPES
-        uppercase(coder) == base && return T
+    same(s) = t -> uppercase(t) == uppercase(s)
+    mode, bksize... = split(opt, ':'; limit=2)
+    coder, level... = split(mode, '.'; limit=2)
+    for (name, T) in PIPE_TYPES
+        same(coder)(name) || continue
+        i = isempty(level) ? CL_DEFAULT + 1 : findfirst(same(level[1]), level_names(T))
+        # as in gdsfmt, a block size has no meaning for "ZIP" and "LZMA", and is ignored
+        j = isempty(bksize) || isempty(bksize_names(T)) ? default_bksize(T) + 1 :
+            findfirst(same(bksize[1]), bksize_names(T))
+        (i === nothing || j === nothing) && break
+        return T(-1, -1, i - 1, j - 1)
     end
     throw(RecodeStreamError("Unsupported compression '$opt'"))
 end
 
 # ---------------------------------------------------------------------------
-# Whole-stream compression
+# Whole-stream decompression
 # ---------------------------------------------------------------------------
-
-"""
-    compress_data(T, raw) -> (bytes, pipe)
-
-Compress `raw` with the pipe type `T` (`nothing` = no compression). Produces the
-byte stream that [`decompress`](@ref) and gdsfmt expect.
-"""
-compress_data(::Nothing, raw::Vector{UInt8}) = raw, nothing
-function compress_data(T::Type{<:AbstractPipeMgrItem}, raw::Vector{UInt8})
-    bytes = _compress(T, raw)
-    return bytes, T(length(raw), length(bytes), CL_DEFAULT, default_bksize(T))
-end
-
-_compress(::Type{PipeZIP}, raw) = transcode(CodecZlib.ZlibCompressor, raw)
-_compress(::Type{PipeXZ}, raw) = transcode(CodecXz.XzCompressor, raw)
-
-# An LZ4 frame with the settings of CdLZ4Encoder: the level is LZ4HC_CLEVEL_DEFAULT
-function _compress(::Type{PipeLZ4}, raw)
-    stream = CodecLz4.LZ4FrameCompressorStream(IOBuffer(raw);
-        blocksizeid = CodecLz4.max256KB, blockmode = CodecLz4.block_linked,
-        contentchecksum = true, compressionlevel = 9)
-    try
-        return read(stream)
-    finally
-        close(stream)
-    end
-end
-
-function _compress(::Type{T}, raw) where {T<:PIPE_RA}
-    hdr, count_off, size_off = _ra_header(T)
-    io = IOBuffer()
-    write(io, hdr)
-    index = Tuple{Int,Int}[]
-    blocksize = _ra_block_bytes(T)
-    for off in 0:blocksize:length(raw)-1
-        chunk = raw[off+1:min(off + blocksize, length(raw))]
-        block = _ra_encode(T, chunk)
-        write(io, block)
-        push!(index, (length(block), length(chunk)))
-    end
-    write(io, _ra_index(index))
-    seek(io, count_off); write_i32(io, length(index))
-    seek(io, size_off); write_gdspos(io, sum(first, index; init=0))
-    return take!(io)
-end
 
 """
     decompress(pipe, raw) -> Vector{UInt8}
@@ -196,51 +177,9 @@ _ra_magic(::Type{PipeZRA})   = UInt8['Z','R','A', 0x10]
 _ra_magic(::Type{PipeLZ4RA}) = UInt8['L','Z','4','_','R','A', 0x10]
 _ra_magic(::Type{PipeXZ_RA}) = UInt8['X','Z','_','R','A', 0x10]
 
-"""Raw bytes per block when writing."""
-_ra_block_bytes(::Type{<:PIPE_RA}) = 256 * 1024
-_ra_block_bytes(::Type{PipeLZ4RA}) = LZ4_RA_RAW_BUFFER_SIZE
-
-# The v1.1 header with blank block count and size, and the offsets of these two.
-function _ra_header(T::Type{<:PIPE_RA})
-    io = IOBuffer()
-    write(io, _ra_magic(T))
-    T === PipeLZ4RA && write_u8(io, CL_DEFAULT)
-    write_u8(io, RA_VERSION_11)
-    write_i8(io, default_bksize(T))
-    count_off = position(io); write_i32(io, 0)
-    size_off = position(io); write_gdspos(io, 0)
-    return take!(io), count_off, size_off
-end
-
-# The trailing index: [cmplen:3][rawlen:4] per block.
-function _ra_index(index::Vector{Tuple{Int,Int}})
-    io = IOBuffer()
-    for (cmplen, rawlen) in index
-        write_u16(io, cmplen & 0xffff); write_u8(io, cmplen >> 16)
-        write_u32(io, rawlen)
-    end
-    return take!(io)
-end
-
 function _read_ra_block_header(io::IO)
     cmplen = Int(read_u16(io)) | (Int(read_u8(io)) << 16)
     return cmplen, Int(read_u32(io))
-end
-
-_ra_encode(::Type{PipeZRA}, chunk) = transcode(CodecZlib.DeflateCompressor, chunk)
-_ra_encode(::Type{PipeXZ_RA}, chunk) = transcode(CodecXz.XzCompressor, chunk)
-
-# One LZ4 sub-chunk: [u16 compressed-length][raw LZ4 block] (acceleration 1).
-function _ra_encode(::Type{PipeLZ4RA}, chunk)
-    n = length(chunk)
-    bound = CodecLz4.LZ4_compressBound(n)
-    dst = Vector{UInt8}(undef, bound)
-    nc = CodecLz4.LZ4_compress_fast(chunk, dst, Cint(n), Cint(bound), Cint(1))
-    nc <= 0 && throw(RecodeStreamError("LZ4_compress_fast failed"))
-    io = IOBuffer()
-    write_u16(io, nc)
-    write(io, view(dst, 1:Int(nc)))
-    return take!(io)
 end
 
 _ra_decode(::Type{PipeZRA}, block, rawlen, level) =
@@ -394,63 +333,6 @@ function ra_read_range!(r::RA_Read, rawoff::Int64, rawlen::Int64)
         k += 1
     end
     return out
-end
-
-# ---------------------------------------------------------------------------
-# Writing a random-access stream block by block
-# ---------------------------------------------------------------------------
-
-"""
-A writer that appends to a random-access stream of a file, holding only one
-uncompressed block in memory (C++ `CdRA_Write`).
-"""
-mutable struct RA_Write{T<:PIPE_RA}
-    blocks::BlockCollection
-    id::UInt32                     # the stream written to
-    count_off::Int                 # header offsets to back-patch
-    size_off::Int
-    buf::Vector{UInt8}             # pending raw bytes (less than a block)
-    index::Vector{Tuple{Int,Int}}  # (cmplen, rawlen) of the blocks written
-    raw_size::Int64                # raw bytes appended, including the pending ones
-end
-
-"""Reset stream `id` to the header of an empty random-access stream."""
-function RA_Write{T}(bc::BlockCollection, id::UInt32) where {T}
-    hdr, count_off, size_off = _ra_header(T)
-    write_stream!(bc, id, hdr)
-    return RA_Write{T}(bc, id, count_off, size_off, UInt8[], Tuple{Int,Int}[], 0)
-end
-
-function _write_ra_block!(w::RA_Write{T}, chunk::Vector{UInt8}) where {T}
-    block = _ra_encode(T, chunk)
-    append_stream!(w.blocks, w.id, block)
-    push!(w.index, (length(block), length(chunk)))
-end
-
-"""Append raw bytes; full blocks are compressed and written at once."""
-function ra_write!(w::RA_Write{T}, raw::Vector{UInt8}) where {T}
-    blocksize = _ra_block_bytes(T)
-    data = isempty(w.buf) ? raw : vcat(w.buf, raw)
-    pos = 1
-    while length(data) - pos + 1 >= blocksize
-        _write_ra_block!(w, data[pos:pos+blocksize-1])
-        pos += blocksize
-    end
-    w.buf = data[pos:end]
-    w.raw_size += length(raw)
-    return nothing
-end
-
-"""Write the last block and the block index, complete the header, return the pipe."""
-function ra_close!(w::RA_Write{T}) where {T}
-    isempty(w.buf) || _write_ra_block!(w, w.buf)
-    w.buf = UInt8[]
-    append_stream!(w.blocks, w.id, _ra_index(w.index))
-    io = IOBuffer(); write_i32(io, length(w.index))
-    patch_stream!(w.blocks, w.id, w.count_off, take!(io))
-    io = IOBuffer(); write_gdspos(io, sum(first, w.index; init=0))
-    patch_stream!(w.blocks, w.id, w.size_off, take!(io))
-    return T(w.raw_size, stream_size(w.blocks, w.id), CL_DEFAULT, default_bksize(T))
 end
 
 # ---------------------------------------------------------------------------

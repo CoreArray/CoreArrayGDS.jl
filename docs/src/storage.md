@@ -115,3 +115,23 @@ data.
 # typical genomics layout: 2-bit genotypes, LZMA random-access compression
 add_gdsn(f, "genotype", geno; storage="bit2", compress="LZMA_RA")
 ```
+
+As in gdsfmt, a level and a block size can follow, e.g. `"LZMA_RA.max"`, `"ZIP_RA:1M"`
+or `"LZ4_RA.fast:64K"`:
+
+| | levels | block sizes |
+|:--|:--|:--|
+| `"ZIP"` | `.min`, `.fast`, `.def`, `.max` | |
+| `"ZIP_RA"` | `.min`, `.fast`, `.def`, `.max` | `:16K`, `:32K`, `:64K`, `:128K`, `:256K`, `:512K`, `:1M`, `:2M`, `:4M`, `:8M` |
+| `"LZMA"` | `.min`, `.fast`, `.def`, `.max`, `.ultra`, `.ultra_max` | |
+| `"LZMA_RA"` | `.min`, `.fast`, `.def`, `.max`, `.ultra`, `.ultra_max` | as `"ZIP_RA"` |
+| `"LZ4"` | `.min`, `.fast`, `.hc`, `.max` | `:64K`, `:256K`, `:1M`, `:4M` |
+| `"LZ4_RA"` | `.min`, `.fast`, `.hc`, `.max` | as `"ZIP_RA"` |
+
+The default is the level `.def` (`.hc` for LZ4) and the block size `:256K`. The level
+`.min` of `"LZ4_RA"` does not compress. `.ultra` and `.ultra_max` use a dictionary of
+512 MB and 1.5 GB, and need several times as much memory to compress.
+
+The size of the `*_RA` blocks is that *after* compression. A block is decompressed as a
+whole, so if data compress very well and are read in small parts, a smaller block size
+makes this faster, for a slightly larger file.

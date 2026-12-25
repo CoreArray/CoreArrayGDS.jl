@@ -509,7 +509,7 @@ end
             cnt = Ref(0)
             r = CoreArrayGDS.ra_open((off, len) -> (cnt[] += 1; raw[Int(off)+1:Int(off)+Int(len)]), CoreArrayGDS.PipeZRA)
             cnt[] = 0
-            for c in 1:5                                  # 5 adjacent columns, one 256K block
+            for c in 1:5                                  # 5 adjacent columns, one block
                 CoreArrayGDS.ra_read_range!(r, Int64((c-1)*300*4), Int64(300*4))
             end
             @test cnt[] == 1                              # exactly one block decoded
@@ -526,7 +526,7 @@ end
             ref = reshape(Int32.(1:(nrow*ncol)), nrow, ncol)
             w = create_gds(tmp)
             add_gdsn(w, "plain", ref)
-            add_gdsn(w, "zip", ref; compress="ZIP_RA")
+            add_gdsn(w, "zip", ref; compress="ZIP_RA:16K")
             close_gds(w)
             f = open_gds(tmp)
             for name in ("plain", "zip")

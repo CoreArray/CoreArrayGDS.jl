@@ -346,7 +346,7 @@ end
                 "string" => ["s$i" * "é中"^(i % 3) for i in 1:N],
                 "cstring" => [i % 4 == 0 ? "" : "c$i" for i in 1:N],
                 "string16" => ["u$(i)中" for i in 1:N]]
-        compress = ("", "ZIP", "ZIP_RA", "LZMA_RA", "LZ4_RA")
+        compress = ("", "ZIP", "ZIP_RA:16K", "LZMA_RA:16K", "LZ4_RA:16K")
         dims = [(N,), (300, N ÷ 300), (2, 90, N ÷ 180)]
         f = create_gds(fn)
         for (s, v) in data, c in compress, d in dims
@@ -373,7 +373,7 @@ end
             end
             # without checkpoints in the file: decoded from the start
             for s in ("vl_int", "sp.int32", "string", "cstring")
-                n = index_gdsn(f, s * "_ZIP_RA_1")
+                n = index_gdsn(f, s * "_ZIP_RA:16K_1")
                 @test n.index_id != 0
                 n.index_id = 0
                 unload_gdsn(n)
@@ -390,8 +390,8 @@ end
         f = create_gds(fn)
         rng = MersenneTwister(2)
         dims = [(600_000,), (3, 200_000), (200_000, 3), (2, 700, 400), (2, 9000, 5, 4)]
-        for d in dims, (s, c) in (("bit2", "LZMA_RA"), ("int32", ""), ("int24", "LZ4_RA"),
-                                  ("rle.int32", "ZIP_RA"), ("fstring", ""), ("int16", "ZIP"))
+        for d in dims, (s, c) in (("bit2", "LZMA_RA:16K"), ("int32", ""), ("int24", "LZ4_RA:16K"),
+                                  ("rle.int32", "ZIP_RA:16K"), ("fstring", ""), ("int16", "ZIP"))
             v = reshape([(i * 7919) % 1009 % (s == "bit2" ? 4 : 1009) for i in 1:prod(d)], d)
             s == "fstring" && (v = string.(v))
             n = add_gdsn(f, join((s, d...), "_"), v; storage=s, compress=c)
@@ -443,12 +443,12 @@ end
                 "rle.int32" => x, "string" => string.(x), "cstring" => string.(x),
                 "string16" => string.(x), "rle.string" => string.(x), "bit12" => x .% 4096]
         f = create_gds(fn)
-        for (s, v) in data, (c, d) in (("ZIP_RA", (N,)), ("LZ4_RA", (3, N ÷ 3)))
+        for (s, v) in data, (c, d) in (("ZIP_RA:16K", (N,)), ("LZ4_RA:16K", (3, N ÷ 3)))
             add_gdsn(f, s * c, reshape(v, d); storage=s, compress=c)
         end
         close_gds(f)
         reopen(fn) do f
-            nodes = [index_gdsn(f, s * c) for (s, _) in data, c in ("ZIP_RA", "LZ4_RA")]
+            nodes = [index_gdsn(f, s * c) for (s, _) in data, c in ("ZIP_RA:16K", "LZ4_RA:16K")]
             count = Dict(n => Int[] for n in nodes)          # the blocks decompressed
             for n in nodes
                 T = typeof(n.pipe)
@@ -473,7 +473,7 @@ end
             @test bad == 0
             for n in nodes
                 blocks = length(f.blocks.readers[n.data_id].cmplen)
-                @test count[n] == 1:blocks
+                @test blocks > 2 && count[n] == 1:blocks
                 @test n.index === nothing || length(n.index.window.buf) < 200_000
             end
         end
@@ -482,22 +482,23 @@ end
 
 @testset "data kept for reading" begin
     with_gds() do fn
-        a = Int32.(1:300_000)                                # 5 blocks of 256K
+        a = rand(Int32, 300_000)                             # 5 blocks
         f = create_gds(fn)
         add_gdsn(f, "a", a; compress="LZMA_RA")
         add_gdsn(f, "b", a; compress="ZIP_RA")
-        add_gdsn(f, "s", string.(a))
+        add_gdsn(f, "s", string.(eachindex(a)))
         close_gds(f)
         f = open_gds(fn)
         n, s, readers = index_gdsn(f, "a"), index_gdsn(f, "s"), f.blocks.readers
         @test read_gdsn(n) == a && isempty(readers)          # not needed for all data
-        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
+        part = 100_001:100_010
+        @test read_gdsn(n, [100_001], [10]) == a[part]
         kept = readers[n.data_id].block
-        x = read_gdsn(n, [70_001], [10]); x .= 0             # the caller has a copy
-        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
-        @test read_gdsn(index_gdsn(f, "b"), [1], [10]) == 1:10
+        x = read_gdsn(n, [100_001], [10]); x .= 0            # the caller has a copy
+        @test read_gdsn(n, [100_001], [10]) == a[part]
+        @test read_gdsn(index_gdsn(f, "b"), [1], [10]) == a[1:10]
         @test readers[n.data_id].current == 2 && readers[n.data_id].block === kept
-        @test read_gdsn(n, [1], [5]) == 1:5 && readers[n.data_id].current == 1
+        @test read_gdsn(n, [1], [5]) == a[1:5] && readers[n.data_id].current == 1
         @test read_gdsn(s, [99_999], [2]) == ["99999", "100000"]
         @test s.index.last_elem == 100_000 && length(readers) == 2
 
@@ -505,7 +506,7 @@ end
         @test !haskey(readers, n.data_id) && length(readers) == 1 && s.index !== nothing
         unload_gdsn(root_gdsn(f))
         @test isempty(readers) && s.index === nothing
-        @test read_gdsn(n, [70_001], [10]) == 70_001:70_010
+        @test read_gdsn(n, [100_001], [10]) == a[part]
         @test read_gdsn(s, [2], [2]) == ["2", "3"]
         close_gds(f)
         @test isempty(readers) && s.index === nothing
@@ -516,9 +517,10 @@ end
 
 @testset "kept blocks follow the data" begin
     with_gds() do fn
-        a, b = Int32.(1:200_000), Int32.(200_000:-1:1)       # the same size
+        a = Int32.((1:200_000) .* 7919 .% 200_003)           # several blocks
+        b = reverse(a)                                       # the same size
         part(n, s=150_001) = read_gdsn(n, [s], [5])
-        for c in ("ZIP_RA", "LZMA_RA", "LZ4_RA")
+        for c in ("ZIP_RA:64K", "LZMA_RA:64K", "LZ4_RA:64K")
             f = create_gds(fn)
             for x in ("x", "y"), (s, v) in ("int" => a, "string" => string.(a))
                 add_gdsn(f, x * s, v; storage=s, compress=c)
@@ -532,7 +534,7 @@ end
                     @test part(n) == w[150_001:150_005]
                     append_gdsn(n, v[1:5])
                     @test part(n, 200_001) == v[1:5]
-                    for c2 in ("LZ4_RA", "", "ZIP", "LZMA_RA")
+                    for c2 in ("LZ4_RA:16K", "", "ZIP", "LZMA_RA:16K")
                         compression_gdsn(n, c2)
                         @test part(n, 199_999) == [w[199_999:200_000]; v[1:3]]
                     end
@@ -552,7 +554,7 @@ end
             reopen(fn, false) do f
                 n = add_gdsn(f, "w", Int32[]; compress=c)
                 append_gdsn(n, a); readmode_gdsn(n)
-                @test part(n) == 150_001:150_005
+                @test part(n) == a[150_001:150_005]
                 n = add_gdsn(f, "v", Int32[]; compress=c)
                 append_gdsn(n, a); unload_gdsn(n)
                 @test isempty(read_gdsn(n))
@@ -569,7 +571,7 @@ end
     io = IOBuffer()
     write(io, CoreArrayGDS._ra_magic(CoreArrayGDS.PipeZRA), 0x10, Int8(4), htol(Int32(3)))
     for r in (1:400, 401:800, 801:1000)
-        block = CoreArrayGDS._ra_encode(CoreArrayGDS.PipeZRA, raw[r])
+        block = transcode(CoreArrayGDS.CodecZlib.DeflateCompressor, raw[r])
         CoreArrayGDS.write_u16(io, length(block) + 7); write(io, 0x00, htol(UInt32(length(r))), block)
     end
     bytes = take!(io)
@@ -779,6 +781,112 @@ end
             @test_throws GDSArrayError CoreArrayGDS.decode(n, bad, 7)
         end
         @test_throws GDSArrayError CoreArrayGDS.decode(s, [0x00, 0xff, 0x7f, 0x61], 1)
+        close_gds(f)
+    end
+end
+
+# (size after compression, size before) of the blocks of a node with `_RA` compression
+function ra_blocks(n)
+    r = CoreArrayGDS.ra_open((off, len) -> CoreArrayGDS.stream_bytes(n.blocks, n.data_id)[off+1:off+len],
+                             typeof(n.pipe))
+    return collect(zip(r.cmplen, diff(r.rawstart)))
+end
+
+@testset "compression options" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        A = Int32.(cumsum(rand(0:50, 100_000)))
+        opts = ["$c.$l" for (c, ls) in ("ZIP" => ["min", "fast", "def", "max"], "LZ4" => ["min", "fast", "hc", "max"],
+                                        "LZMA" => ["min", "fast", "def", "max"]) for l in ls]
+        opts = [opts; replace.(opts, "." => "_RA.")]
+        full(o) = o * (occursin("_RA", o) || startswith(o, "LZ4") ? ":256K" : "")
+        sizes = [["LZ4:$s" for s in ("64K", "256K", "1M", "4M")];
+                 ["$(c)_RA:$s" for c in ("ZIP", "LZ4", "LZMA") for s in CoreArrayGDS.RA_BKSIZE_NAMES]]
+        described = Dict(o => full(o) for o in opts)
+        for s in sizes
+            described[s] = replace(s, ":" => startswith(s, "LZ4") ? ".hc:" : ".def:")
+        end
+        described["lzma_ra.MAX:1m"] = "LZMA_RA.max:1M"
+        described["ZIP:64K"] = "ZIP.def"                         # ignored, as in gdsfmt
+        for o in keys(described)
+            add_gdsn(f, o, A; compress=o); add_gdsn(f, "empty $o", Int32[]; compress=o)
+        end
+        for bad in ("GZIP", "ZIP.ultra", "ZIP.", "ZIP_RA:", "ZIP_RA:3M", "ZIP_RA.fast.max", "LZ4.def",
+                    "LZ4:16K", "LZMA_RA.none", "ZIP_RA:1M.max", ".max", ":1M")
+            @test_throws CoreArrayError add_gdsn(f, "bad", A; compress=bad)
+        end
+        close_gds(f)
+        reopen(fn) do f
+            for (o, d) in described
+                n = index_gdsn(f, o)
+                @test read_gdsn(n) == A && isempty(read_gdsn(index_gdsn(f, "empty $o")))
+                @test read_gdsn(n, [70_001], [100]) == A[70_001:70_100]
+                @test objdesp_gdsn(n).compress == d == objdesp_gdsn(index_gdsn(f, "empty $o")).compress
+            end
+            size_of(o) = objdesp_gdsn(index_gdsn(f, o)).size
+            @test size_of("ZIP_RA.max") <= size_of("ZIP_RA.def") < size_of("ZIP_RA.min")
+            @test size_of("LZMA_RA.def") < size_of("LZMA_RA.min")
+            @test size_of("LZ4_RA.hc") < size_of("LZ4_RA.fast")
+            @test sizeof(A) < size_of("LZ4_RA.min") < sizeof(A) + 100
+        end
+    end
+end
+
+@testset "size of the compressed blocks" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        random = rand(UInt8, 3_000_000)
+        same = repeat(Int32.(1:1000), 1500)
+        for (c, extra) in ("ZIP_RA" => 40_000, "LZ4_RA" => 66_000, "LZMA_RA" => 132_000)
+            for (s, limit) in ("16K" => 2^14, "256K" => 2^18, "1M" => 2^20)
+                blocks = ra_blocks(add_gdsn(f, "$c:$s", random; compress="$c:$s"))
+                @test sum(last, blocks) == length(random)
+                @test all(b -> limit - 8192 <= b[1] <= limit + extra, blocks[1:end-1])
+            end
+            # the size is that after compression: these data are in a single block, and
+            # not larger than without random access
+            n = add_gdsn(f, c, same; compress=c)
+            whole = add_gdsn(f, "$c whole", same; compress=chopsuffix(c, "_RA"))
+            @test length(ra_blocks(n)) == 1
+            @test objdesp_gdsn(n).size < 1.1 * objdesp_gdsn(whole).size + 100
+            @test read_gdsn(n) == read_gdsn(whole) == same
+        end
+        close_gds(f)
+    end
+end
+
+@testset "changing data keeps the level and the block size" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        A = Int32.(cumsum(rand(0:50, 300_000)))
+        for o in ("ZIP.max", "LZ4.fast:1M", "ZIP_RA.fast:16K", "LZ4_RA.max:32K", "LZMA_RA.min:64K")
+            whole = add_gdsn(f, "whole $o", A; compress=o)
+            n = add_gdsn(f, o, Int32[]; compress=o)
+            for r in Iterators.partition(eachindex(A), 7_777)
+                append_gdsn(n, A[r])
+            end
+            readmode_gdsn(n)
+            bytes(n) = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
+            @test read_gdsn(n) == A && bytes(n) == bytes(whole)
+            same() = @test objdesp_gdsn(n).compress == o
+            same()
+            append_gdsn(n, A); same()
+            write_gdsn(n, A[1:10]); same()
+            assign_gdsn(n, whole); same()
+            setdim_gdsn(n, [3, 100_000]); permdim_gdsn(n, [2, 1]); same()
+            @test read_gdsn(n) == permutedims(reshape(A, 3, :))
+            append_gdsn(add_gdsn(f, "unload $o", Int32[]; compress=o), A)
+            unload_gdsn(index_gdsn(f, "unload $o"))
+            @test objdesp_gdsn(index_gdsn(f, "unload $o")).compress == o
+        end
+        # files may not have the level or the block size, and then there are the defaults
+        n = index_gdsn(f, "ZIP_RA.fast:16K")
+        n.pipe = typeof(n.pipe)(n.pipe.raw_size, n.pipe.cmp_size, -1, -1)
+        @test objdesp_gdsn(n).compress == "ZIP_RA"
+        write_gdsn(n, A)
+        @test objdesp_gdsn(n).compress == "ZIP_RA.def:256K" && read_gdsn(n) == A
+        n.pipe = CoreArrayGDS.PipeUnknown("NEW_ra", 1, 1, 2, 4)
+        @test_throws CoreArrayError write_gdsn(n, A)
         close_gds(f)
     end
 end

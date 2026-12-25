@@ -177,7 +177,8 @@ add_gdsn(f, "c", Int32.(1:100_000); compress="LZ4_RA")
 close_gds(f)
 ```
 
-See [Storage Types & Compression](@ref) for the full list.
+A level and a block size can be given too, e.g. `compress="LZMA_RA.max:1M"`. See
+[Storage Types & Compression](@ref) for the full list.
 
 ## In-place editing
 

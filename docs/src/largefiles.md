@@ -27,7 +27,7 @@ decompressed first.
 
 Data are best read from front to back. As in gdsfmt, a node that is read in part
 keeps the block it decompressed last (random-access compression stores the data in
-blocks, usually of 256 KB) and the position where the read ended, and the next read
+blocks, usually of 256 KB after compression) and the position where the read ended, and the next read
 goes on from there. So a block is decompressed once, however small the parts are and
 however many nodes are read in turn. This memory is released by `close_gds`, or for a
 node by [`unload_gdsn`](@ref), which is of use if thousands of nodes are read in part.

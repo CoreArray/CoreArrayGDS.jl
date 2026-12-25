@@ -77,8 +77,14 @@ end
 
 Add an array node holding `val` (a Julia array or scalar) under `parent`, a file
 or a folder node. `storage` gives the type on disk, e.g. "int8", "bit2" or
-"sp.int32"; by default it is inferred from `eltype(val)`. `compress` selects a
-compression ("ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4", "LZ4_RA").
+"sp.int32"; by default it is inferred from `eltype(val)`.
+
+`compress` selects a compression: "ZIP", "ZIP_RA", "LZMA", "LZMA_RA", "LZ4" or
+"LZ4_RA", which can be followed by a level and, except for "ZIP" and "LZMA", by a block
+size, e.g. "LZMA_RA.max", "ZIP_RA:1M" or "LZ4_RA.fast:64K". The levels are "min", "fast",
+"def" (the default, "hc" for LZ4), "max" and, for LZMA only, "ultra" and "ultra_max". The
+size of the `_RA` blocks, from "16K" to "8M" (default "256K"), is that after compression;
+the ones of "LZ4" are "64K", "256K", "1M" and "4M".
 """
 function add_gdsn(parent::Union{GDSFile,AbstractGDSObj}, name::AbstractString, val;
                   storage::AbstractString="", compress::AbstractString="")
@@ -88,9 +94,9 @@ function add_gdsn(parent::Union{GDSFile,AbstractGDSObj}, name::AbstractString, v
     A = _as_array(val)
     _check_dim(size(A), "add_gdsn")
     T = storage_type(A, storage)
-    P = resolve_compress(compress)
+    pipe = resolve_compress(compress)
     n = T(; name, flag = FLAG_TYPE_CLASS, blocks = folder.blocks)
-    set_data!(n, A, P)
+    set_data!(n, A, pipe)
     return _insert!(folder, n)
 end
 
@@ -98,7 +104,7 @@ end
     addfile_gdsn(parent, name, filename; compress="") -> GDSStreamContainer
 
 Store the contents of `filename` in a node (the inverse of
-[`getfile_gdsn`](@ref)).
+[`getfile_gdsn`](@ref)). See [`add_gdsn`](@ref) for `compress`.
 """
 function addfile_gdsn(parent::Union{GDSFile,AbstractGDSObj}, name::AbstractString,
                       filename::AbstractString; compress::AbstractString = "")
@@ -127,13 +133,13 @@ _file_bytes(n::GDSStreamContainer) =
 # ---------------------------------------------------------------------------
 
 """
-Encode `A` and write it as the whole content of the array node `n`, compressed by
-the pipe type `P` (`nothing` = not compressed). This also replaces the
-checkpoints for random access, which do not describe the new data.
+Encode `A` and write it as the whole content of the array node `n`, compressed as
+`pipe` says (`nothing` = not compressed). This also replaces the checkpoints for
+random access, which do not describe the new data.
 """
-function set_data!(n::AbstractGDSArray, A::AbstractArray, P)
+function set_data!(n::AbstractGDSArray, A::AbstractArray, pipe)
     bytes, index = encode!(n, A)
-    bytes, pipe = compress_data(P, bytes)
+    bytes, pipe = compress_data(pipe, bytes)
     n.data_id == 0 && (n.data_id = reserve_id!(n.blocks))
     write_stream!(n.blocks, n.data_id, bytes)
     if index === nothing
@@ -146,36 +152,35 @@ function set_data!(n::AbstractGDSArray, A::AbstractArray, P)
     n.index = nothing
     n.pipe = pipe
     n.dim = collect(Int, size(A))
+    n.writer === nothing || finalize(n.writer.encoder)   # LZMA can hold a lot of memory
     n.writer = nothing
     return n
 end
-
-_pipe_type(n::AbstractGDSObj) = n.pipe === nothing ? nothing : typeof(n.pipe)
 
 """Overwrite a node's data with `val` (same storage class and compression)."""
 function write_gdsn(obj::AbstractGDSObj, val)
     n = _array(obj, "write_gdsn")
     A = _as_array(val)
     _check_dim(size(A), "write_gdsn")
-    set_changed!(set_data!(n, A, _pipe_type(n)))
+    set_changed!(set_data!(n, A, n.pipe))
     return obj
 end
 
 """
-Change the compression of an array or a file node (`""`, `"ZIP"`, `"ZIP_RA"`,
-`"LZMA_RA"`, …); the data are written again.
+Change the compression of an array or a file node (`""` for none, or an option as in
+[`add_gdsn`](@ref)); the data are written again.
 """
 function compression_gdsn(obj::AbstractGDSObj, compress::AbstractString = "")
-    P = resolve_compress(compress)
+    pipe = resolve_compress(compress)
     if obj isa GDSStreamContainer
         check_writable(obj, "compression_gdsn")
-        bytes, pipe = compress_data(P, _file_bytes(obj))
+        bytes, pipe = compress_data(pipe, _file_bytes(obj))
         obj.data_id == 0 && (obj.data_id = reserve_id!(obj.blocks))
         write_stream!(obj.blocks, obj.data_id, bytes)
         obj.pipe = pipe
     else
         n = _array(obj, "compression_gdsn")
-        set_data!(n, read_gdsn(n), P)
+        set_data!(n, read_gdsn(n), pipe)
     end
     set_changed!(obj)
     return obj
@@ -184,7 +189,7 @@ end
 """Permute (transpose) a node's dimensions by `dimidx` (re-encodes the data)."""
 function permdim_gdsn(obj::AbstractGDSObj, dimidx)
     n = _array(obj, "permdim_gdsn")
-    set_changed!(set_data!(n, permutedims(read_gdsn(n), collect(Int, dimidx)), _pipe_type(n)))
+    set_changed!(set_data!(n, permutedims(read_gdsn(n), collect(Int, dimidx)), n.pipe))
     return obj
 end
 
@@ -208,7 +213,7 @@ storage type and compression; the values are converted.
 """
 function assign_gdsn(dest::AbstractGDSObj, src::AbstractGDSObj)
     n = _array(dest, "assign_gdsn")
-    set_changed!(set_data!(n, read_gdsn(src), _pipe_type(n)))
+    set_changed!(set_data!(n, read_gdsn(src), n.pipe))
     return dest
 end
 
@@ -241,13 +246,13 @@ function append_gdsn(obj::AbstractGDSObj, val)
     # Appending to a node with data goes through read + recompress instead, so
     # that unload_gdsn cannot lose data that were complete before.
     if n isa GDSArray && n.pipe isa PIPE_RA && (n.writer !== nothing || prod(n.dim) == 0)
-        n.writer === nothing && (n.writer = RA_Write{typeof(n.pipe)}(n.blocks, n.data_id))
+        n.writer === nothing && (n.writer = RA_Write(n.blocks, n.data_id, n.pipe))
         ra_write!(n.writer, encode!(n, A)[1])
         return obj
     end
     new = vcat(vec(read_gdsn(n)), vec(A))
     last_dim = length(new) ÷ prod(inner)
-    set_changed!(set_data!(n, reshape(new, inner..., last_dim), _pipe_type(n)))
+    set_changed!(set_data!(n, reshape(new, inner..., last_dim), n.pipe))
     return obj
 end
 
@@ -288,7 +293,7 @@ function unload_gdsn(obj::AbstractGDSObj)
     foreach(unload_gdsn, children(obj))
     drop_index!(obj)
     if obj isa AbstractGDSArray && obj.writer !== nothing
-        set_changed!(set_data!(obj, Array{read_type(obj)}(undef, obj.dim...), _pipe_type(obj)))
+        set_changed!(set_data!(obj, Array{read_type(obj)}(undef, obj.dim...), obj.pipe))
     end
     return nothing
 end

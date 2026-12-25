@@ -177,6 +177,42 @@ function rle_same_bytes(dir)
     foreach(close_gds, (plain, ours, theirs))
 end
 
+const COMPRESS_OPTIONS = [
+    ["$c$l" for c in ("ZIP", "ZIP_RA", "LZMA", "LZMA_RA") for l in (".min", ".fast", ".def", ".max")];
+    ["$c$l" for c in ("LZ4", "LZ4_RA") for l in (".min", ".fast", ".hc", ".max")];
+    ["$c:$s" for c in ("ZIP_RA", "LZ4_RA", "LZMA_RA") for s in ("16K", "64K", "1M")];
+    "LZ4:64K"; "LZ4:4M"]
+
+# Both sides compress the same data in the same blocks. The bytes can differ, since
+# the versions of the libraries do.
+function same_compression(dir)
+    rng = MersenneTwister(20261225)
+    ours = create_gds(joinpath(dir, "compress_julia.gds"))
+    data = ["sum" => Int32.(cumsum(rand(rng, 0:50, 700_000))), "random" => rand(rng, UInt8, 1_000_000),
+            "same" => repeat(Int32.(1:1000), 700)]
+    for (name, A) in data
+        add_gdsn(ours, name, A)
+        for o in COMPRESS_OPTIONS
+            add_gdsn(ours, node_name(name, o), A; compress=o)
+        end
+    end
+    close_gds(ours)
+    rscript(dir, "compress.R", "compress_julia.gds", "compress_r.gds", "compress.txt")
+    test_report(joinpath(dir, "compress.txt"))
+    ours, theirs = open_gds.(joinpath.(dir, ("compress_julia.gds", "compress_r.gds")))
+    nblock(n) = CoreArrayGDS._can_range_read(n) ?
+        length(CoreArrayGDS.ra_reader(n.blocks, n.data_id, typeof(n.pipe)).cmplen) : 1
+    for (name, A) in data, o in COMPRESS_OPTIONS
+        a, b = index_gdsn(ours, node_name(name, o)), index_gdsn(theirs, node_name(name, o))
+        @test read_gdsn(b) == A
+        a, b = (n -> (objdesp_gdsn(n).compress, objdesp_gdsn(n).size, nblock(n))).((a, b))
+        ok = a[1] == b[1] && abs(a[2] - b[2]) <= 0.01 * b[2] && abs(a[3] - b[3]) <= 1
+        ok || println(stderr, name, " ", o, ":\nR:     ", b, "\nJulia: ", a)
+        @test ok
+    end
+    close_gds(ours); close_gds(theirs)
+end
+
 # The description of every node and the printed tree, compared to those of R
 function describe_like_r(dir, fn)
     rscript(dir, "describe.R", fn, "nodes.txt", "tree.txt")
@@ -301,6 +337,9 @@ function run()
         end
         @testset "same run-length encoding as in R" begin
             rle_same_bytes(dir)
+        end
+        @testset "same compression as in R" begin
+            same_compression(dir)
         end
         @testset "same description as in R" begin
             describe_like_r(dir, "all.gds")
