@@ -138,15 +138,16 @@ Base.@kwdef mutable struct GDSLabel <: AbstractGDSObj
 end
 
 """
-A node this package does not know, e.g. written by a newer version of gdsfmt
-(C++ `CdGDSUnknown`). It can be renamed, moved and deleted, but its data and
-attributes cannot be changed.
+A node this package does not know, e.g. written by a newer version of gdsfmt, or a
+node whose metadata are damaged (C++ `CdGDSUnknown`). It can be renamed, moved and
+deleted, but its data and attributes cannot be read or changed.
 """
 Base.@kwdef mutable struct GDSUnknown <: AbstractGDSObj
     @objfields
     classname::String = ""
     data_id::UInt32 = UInt32(0)
     index_id::UInt32 = UInt32(0)
+    message::String = ""                        # why the node could not be loaded
 end
 
 """A file stored in a node, see [`addfile_gdsn`](@ref) (C++ `CdGDSStreamContainer`)."""

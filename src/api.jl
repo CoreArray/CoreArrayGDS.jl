@@ -198,7 +198,7 @@ _data_size(n::GDSStreamContainer) =
     n.pipe === nothing ? _stream_size(n, n.data_id) : n.pipe.raw_size
 
 # Why the data of a node cannot be read, empty if they can
-_problem(n::GDSUnknown) = "unknown type '$(n.classname)'"
+_problem(n::GDSUnknown) = isempty(n.message) ? "unknown type '$(n.classname)'" : n.message
 _problem(n::AbstractGDSObj) =
     _pipe(n) isa PipeUnknown ? "unknown compression '$(coder_name(_pipe(n)))'" : ""
 function _problem(n::GDSVirtualFolder)

@@ -7,6 +7,8 @@
 """Throw unless the data of `n` can be read."""
 check_readable(n::AbstractGDSObj) =
     throw(GDSObjError("Node '$(full_name(n))' has no array data to read"))
+check_readable(n::GDSUnknown) =
+    throw(GDSObjError("Node '$(full_name(n))' cannot be read: $(_problem(n))"))
 function check_readable(n::AbstractGDSArray)
     n.writer === nothing || throw(GDSObjError("Node '$(full_name(n))' is in " *
         "append/write mode; call readmode_gdsn first"))

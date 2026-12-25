@@ -41,18 +41,37 @@ end
 function load_tree(bc::BlockCollection)
     root = GDSRoot(; name = "", blocks = bc, ns_id = bc.entry_id)
     load!(root, read_namespace(stream_bytes(bc, bc.entry_id)))
+    load_children!(root)
     return root
 end
 
-# Load a child of `parent` given its directory entry.
-function load_node(bc::BlockCollection, parent::ANY_FOLDER, id::UInt32, flag::UInt32,
-                   name::String)
-    base = (; name, flag, blocks = bc, ns_id = id, parent)
-    t = flag & FLAG_TYPE_MASK
-    # a dangling entry has no stream: an unknown node
-    has_stream(bc, id) || return GDSUnknown(; base...)
+load_children!(::AbstractGDSObj) = nothing
+load_children!(n::ANY_FOLDER) = (map!(load_node, n.children, n.children); nothing)
+
+# Load the node that `u`, made from a directory entry, stands for. If its metadata are
+# damaged, it stays an unknown node: the other nodes in the file are not affected.
+function load_node(u::GDSUnknown)
+    if !has_stream(u.blocks, u.ns_id)
+        u.message = "the node has no stream in the file"
+        return u
+    end
+    bytes = stream_bytes(u.blocks, u.ns_id)     # failing to read the file is still an error
+    n = try
+        _load_node(u, bytes)
+    catch e
+        e isa InterruptException && rethrow()
+        u.message = "damaged metadata, " * sprint(showerror, e)
+        return u
+    end
+    load_children!(n)
+    return n
+end
+
+function _load_node(u::GDSUnknown, bytes::Vector{UInt8})
+    base = (; u.name, u.flag, u.blocks, u.ns_id, u.parent)
+    t = u.flag & FLAG_TYPE_MASK
     if t == FLAG_TYPE_CLASS
-        classname, _, ns = read_named_object(stream_bytes(bc, id))
+        classname, _, ns = read_named_object(bytes)
         T = get(CLASS_TYPES, classname, nothing)
         T === nothing && return load!(GDSUnknown(; base..., classname), ns)
         return load!(T(; base...), ns)
@@ -61,10 +80,11 @@ function load_node(bc::BlockCollection, parent::ANY_FOLDER, id::UInt32, flag::UI
         t == FLAG_TYPE_STREAM         ? GDSStreamContainer :
         t == FLAG_TYPE_LABEL          ? GDSLabel :
         t == FLAG_TYPE_VIRTUAL_FOLDER ? GDSVirtualFolder : nothing
-    T === nothing && return GDSUnknown(; base...)
-    return load!(T(; base...), read_namespace(stream_bytes(bc, id)))
+    T === nothing && return u
+    return load!(T(; base...), read_namespace(bytes))
 end
 
+# The nodes in the folder are not loaded yet, see `load_children!`
 function load!(n::ANY_FOLDER, ns::VarList)
     load_attr!(n, ns)
     count = Int(prop_int(ns, "DIRCNT", 0))
@@ -74,8 +94,9 @@ function load!(n::ANY_FOLDER, ns::VarList)
         # each entry is a nested name space with ID, FLAG and NAME
         pos = position(io)
         entry = read_namespace(ns.buf, pos)
-        push!(n.children, load_node(n.blocks, n, prop_id(entry, "ID"),
-                                    prop_id(entry, "FLAG"), prop_str(entry, "NAME")))
+        push!(n.children, GDSUnknown(; name = prop_str(entry, "NAME"),
+            flag = prop_id(entry, "FLAG"), blocks = n.blocks, ns_id = prop_id(entry, "ID"),
+            parent = n))
         seek(io, pos)
         seek(io, pos + read_gdspos(io))             # skip by its leading length
     end
@@ -231,8 +252,7 @@ function namespace_bytes(n::AbstractGDSArray)
 end
 
 namespace_bytes(n::GDSUnknown) =
-    throw(GDSObjError("'$(full_name(n))' has the unknown type '$(n.classname)' and " *
-                      "cannot be changed"))
+    throw(GDSObjError("'$(full_name(n))' cannot be changed or copied: $(_problem(n))"))
 
 # ATTRCNT[, ATTRLIST]; returns the number of properties written.
 function _write_attr(io::IO, attr::ObjAttr)

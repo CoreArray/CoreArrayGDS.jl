@@ -576,6 +576,72 @@ end
     end
 end
 
+@testset "damaged nodes" begin
+    # one damaged node made the whole file unreadable
+    with_gds() do fn
+        f = create_gds(fn)
+        d = addfolder_gdsn(f, "d")
+        x = add_gdsn(d, "x", Int32.(1:100_000); compress="ZIP_RA")
+        add_gdsn(d, "y", [1, 2])
+        put_attr_gdsn(x, "a", 1)
+        e = addfolder_gdsn(f, "e"); add_gdsn(e, "z", [3])
+        close_gds(f)
+        good = read(fn)
+        f = open_gds(fn)
+        pos(id) = CoreArrayGDS._data_start(f.blocks.streams[id].blocks[1])
+        x = index_gdsn(f, "d/x")
+        x_meta, x_data, e_meta = pos(x.ns_id), pos(x.data_id), pos(index_gdsn(f, "e").ns_id)
+        size_x = CoreArrayGDS.stream_size(f.blocks, x.ns_id)
+        close_gds(f)
+        damage(at) = (b = copy(good); b[at] .= 0xff; write(fn, b))
+
+        # any part of the metadata of "d/x"
+        for i in 0:4:size_x-1
+            damage(x_meta .+ (i+1:min(i + 4, size_x)))
+            reopen(fn) do f
+                @test ls_gdsn(f) == ["d", "e"] && ls_gdsn(index_gdsn(f, "d")) == ["x", "y"]
+                @test read_gdsn(index_gdsn(f, "d/y")) == [1, 2]
+                @test read_gdsn(index_gdsn(f, "e/z")) == [3]
+                @test sprint(show, f) isa String
+            end
+        end
+        damage(x_meta+9:x_meta+30)
+        reopen(fn, false) do f
+            x = index_gdsn(f, "d/x")
+            @test x isa GDSUnknown && !objdesp_gdsn(x).good
+            @test startswith(objdesp_gdsn(x).message, "damaged metadata")
+            @test_throws "damaged metadata" read_gdsn(x)
+            @test_throws "damaged metadata" put_attr_gdsn(x, "a", 1)
+            g = create_gds(fn * "2")
+            @test_throws "damaged metadata" copyto_gdsn(index_gdsn(f, "d"), g)
+            close_gds(g)
+            rename_gdsn(x, "w")
+            delete_gdsn(x)
+        end
+        reopen(f -> (@test ls_gdsn(index_gdsn(f, "d")) == ["y"]), fn)
+
+        # a damaged folder
+        damage(e_meta+9:e_meta+20)
+        reopen(fn) do f
+            @test index_gdsn(f, "e") isa GDSUnknown
+            @test read_gdsn(index_gdsn(f, "d/x")) == 1:100_000
+        end
+
+        # damaged data: only reading them is an error, and they are deleted with the node
+        damage(x_data+1:x_data+2)
+        reopen(fn, false) do f
+            x = index_gdsn(f, "d/x")
+            @test x isa GDSArray{Int32} && x.dim == [100_000]
+            @test_throws CoreArrayError read_gdsn(x)
+            @test_throws CoreArrayError read_gdsn(x, [1], [2])
+            @test read_gdsn(index_gdsn(f, "d/y")) == [1, 2]
+            delete_gdsn(x)
+        end
+        cleanup_gds(fn)
+        @test filesize(fn) < 1000
+    end
+end
+
 @testset "demo file" begin
     # written by an old version of gdsfmt, with version 1.0 of the RA streams
     fn = joinpath(@__DIR__, "..", "demo", "data", "ceu_exon.gds")
