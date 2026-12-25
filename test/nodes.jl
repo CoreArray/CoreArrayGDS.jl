@@ -206,6 +206,38 @@ end
     end
 end
 
+@testset "dimensions that do not fit in the file" begin
+    # saving the node failed after its data were written, and a new file was lost
+    with_gds() do fn
+        too_long = 1:2^31                                    # takes no memory
+        for readonly in (nothing, false)                     # a new file, an existing one
+            f = readonly === nothing ? create_gds(fn) : open_gds(fn, readonly)
+            readonly === nothing && add_gdsn(f, "x", [1, 2, 3])
+            x = index_gdsn(f, "x")
+            @test_throws GDSArrayError add_gdsn(f, "y", too_long)
+            @test_throws GDSArrayError write_gdsn(x, too_long)
+            @test_throws GDSArrayError append_gdsn(x, 1:2^31-3)
+            @test_throws GDSArrayError setdim_gdsn(x, [-1, -3])
+            @test_throws GDSArrayError setdim_gdsn(x, Int[])
+            @test_throws GDSArrayError add_gdsn(f, "y", fill(5))         # no dimension
+            e = add_gdsn(f, "empty$readonly", zeros(UInt8, 2, 0); compress="ZIP_RA")
+            @test_throws GDSArrayError setdim_gdsn(e, [2^31, 0])
+            @test_throws GDSArrayError setdim_gdsn(e, [2^31 - 2, 2^31 - 2, 4, 0, 2^33])
+            @test_throws GDSArrayError setdim_gdsn(x, fill(2^16, 4))     # 2^64 elements
+            append_gdsn(e, 1:6)                              # in write mode
+            @test_throws GDSArrayError append_gdsn(e, 1:2^32-4)
+            append_gdsn(e, 7:8)
+            close_gds(f)
+        end
+        reopen(fn) do f
+            @test ls_gdsn(f) == ["x", "emptynothing", "emptyfalse"]
+            @test read_gdsn(index_gdsn(f, "x")) == [1, 2, 3]
+            @test read_gdsn(index_gdsn(f, "emptynothing")) == reshape(1:8, 2, 4)
+            @test read_gdsn(index_gdsn(f, "emptyfalse")) == reshape(1:8, 2, 4)
+        end
+    end
+end
+
 @testset "wide integers" begin
     with_gds() do fn
         f = create_gds(fn)

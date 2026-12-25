@@ -411,13 +411,14 @@ mutable struct RA_Write{T<:PIPE_RA}
     size_off::Int
     buf::Vector{UInt8}             # pending raw bytes (less than a block)
     index::Vector{Tuple{Int,Int}}  # (cmplen, rawlen) of the blocks written
+    raw_size::Int64                # raw bytes appended, including the pending ones
 end
 
 """Reset stream `id` to the header of an empty random-access stream."""
 function RA_Write{T}(bc::BlockCollection, id::UInt32) where {T}
     hdr, count_off, size_off = _ra_header(T)
     write_stream!(bc, id, hdr)
-    return RA_Write{T}(bc, id, count_off, size_off, UInt8[], Tuple{Int,Int}[])
+    return RA_Write{T}(bc, id, count_off, size_off, UInt8[], Tuple{Int,Int}[], 0)
 end
 
 function _write_ra_block!(w::RA_Write{T}, chunk::Vector{UInt8}) where {T}
@@ -436,6 +437,7 @@ function ra_write!(w::RA_Write{T}, raw::Vector{UInt8}) where {T}
         pos += blocksize
     end
     w.buf = data[pos:end]
+    w.raw_size += length(raw)
     return nothing
 end
 
@@ -448,8 +450,7 @@ function ra_close!(w::RA_Write{T}) where {T}
     patch_stream!(w.blocks, w.id, w.count_off, take!(io))
     io = IOBuffer(); write_gdspos(io, sum(first, w.index; init=0))
     patch_stream!(w.blocks, w.id, w.size_off, take!(io))
-    return T(sum(last, w.index; init=0), stream_size(w.blocks, w.id), CL_DEFAULT,
-             default_bksize(T))
+    return T(w.raw_size, stream_size(w.blocks, w.id), CL_DEFAULT, default_bksize(T))
 end
 
 # ---------------------------------------------------------------------------

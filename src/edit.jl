@@ -37,6 +37,16 @@ end
 
 _as_array(val) = val isa AbstractArray ? val : [val]
 
+# The length of a dimension is a 32-bit integer in the file. This is checked before
+# anything is written: saving the node would fail after its data are changed.
+const MAX_DIM = typemax(Int32)
+function _check_dim(dim, fn::AbstractString)
+    isempty(dim) && throw(GDSArrayError("$fn: an array should have at least one dimension"))
+    all(d -> 0 <= d <= MAX_DIM, dim) || throw(GDSArrayError(
+        "$fn: the length of a dimension should be from 0 to $MAX_DIM, not $(join(dim, "x"))"))
+    return nothing
+end
+
 # ---------------------------------------------------------------------------
 # Adding nodes
 # ---------------------------------------------------------------------------
@@ -76,6 +86,7 @@ function add_gdsn(parent::Union{GDSFile,AbstractGDSObj}, name::AbstractString, v
     check_writable(folder, "add_gdsn")
     name = _check_name(folder, name)
     A = _as_array(val)
+    _check_dim(size(A), "add_gdsn")
     T = storage_type(A, storage)
     P = resolve_compress(compress)
     n = T(; name, flag = FLAG_TYPE_CLASS, blocks = folder.blocks)
@@ -142,7 +153,9 @@ _pipe_type(n::AbstractGDSObj) = n.pipe === nothing ? nothing : typeof(n.pipe)
 """Overwrite a node's data with `val` (same storage class and compression)."""
 function write_gdsn(obj::AbstractGDSObj, val)
     n = _array(obj, "write_gdsn")
-    set_changed!(set_data!(n, _as_array(val), _pipe_type(n)))
+    A = _as_array(val)
+    _check_dim(size(A), "write_gdsn")
+    set_changed!(set_data!(n, A, _pipe_type(n)))
     return obj
 end
 
@@ -165,7 +178,8 @@ end
 function setdim_gdsn(obj::AbstractGDSObj, valdim)
     n = _array(obj, "setdim_gdsn")
     dim = collect(Int, valdim)
-    prod(dim) == prod(n.dim) || throw(GDSArrayError(
+    _check_dim(dim, "setdim_gdsn")
+    prod(big, dim) == prod(n.dim) || throw(GDSArrayError(        # it can exceed 64 bits
         "setdim_gdsn: new dims must hold the same number of elements ($(prod(n.dim)))"))
     n.dim = dim
     set_changed!(n)
@@ -206,6 +220,10 @@ function append_gdsn(obj::AbstractGDSObj, val)
     inner = n.dim[1:end-1]
     length(A) % prod(inner) == 0 || throw(GDSArrayError("append_gdsn: length " *
         "$(length(A)) is not a multiple of the slice size $(prod(inner))"))
+    # the elements appended in write mode are not in `n.dim` yet
+    count = n.writer === nothing ? prod(n.dim) : n.writer.raw_size * 8 ÷ bits_of(n)
+    (count + length(A)) ÷ prod(inner) <= MAX_DIM || throw(GDSArrayError(
+        "append_gdsn: the length of the last dimension should not be greater than $MAX_DIM"))
     # Appending to a node with data goes through read + recompress instead, so
     # that unload_gdsn cannot lose data that were complete before.
     if n isa GDSArray && n.pipe isa PIPE_RA && (n.writer !== nothing || prod(n.dim) == 0)
