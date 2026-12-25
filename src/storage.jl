@@ -297,7 +297,11 @@ function load_index end
 function load_index(::Union{ANY_VLINT,ANY_VLSTR}, bytes::Vector{UInt8})
     io = IOBuffer(bytes)
     pos = Int64[read_gdspos(io) for _ in 1:length(bytes) ÷ GDS_POS_SIZE]
-    return Int64.(eachindex(pos)) .* INDEX_STRIDE, pos
+    elem = Int64.(eachindex(pos)) .* INDEX_STRIDE
+    # An element takes at least one byte: a smaller offset is a gap, which gdsfmt before
+    # 1.50.2 left when appending to a node that had no index.
+    known = pos .>= elem
+    return elem[known], pos[known]
 end
 
 # sparse and run-length encoded arrays: 14-byte entries, the element and its offset

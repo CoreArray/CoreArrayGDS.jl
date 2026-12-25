@@ -135,6 +135,29 @@ end
     end
 end
 
+@testset "gaps in the checkpoints" begin
+    # gdsfmt before 1.50.2 could leave zeros in place of the first offsets
+    with_gds() do fn
+        strs = ["s$i" for i in 1:200_000]
+        data = ["string" => strs, "cstring" => strs, "string16" => strs,
+                "vl_int" => collect(1:200_000), "vl_uint" => collect(1:200_000)]
+        f = create_gds(fn)
+        for (s, A) in data
+            n = add_gdsn(f, s, A; storage=s)
+            @test length(CoreArrayGDS.stream_index!(n).elem) == 4          # with element 0
+            CoreArrayGDS.patch_stream!(n.blocks, n.index_id, 0, zeros(UInt8, 12))
+        end
+        close_gds(f)
+        for (s, A) in data, i in (65_537, 70_000, 140_000, 199_998)
+            reopen(fn) do f                                  # no position known from before
+                n = index_gdsn(f, s)
+                @test read_gdsn(n, [i], [3]) == A[i:i+2]
+                @test CoreArrayGDS.stream_index!(n).elem[2] >= 196_608
+            end
+        end
+    end
+end
+
 @testset "an attribute is replaced, not repeated" begin
     with_gds() do fn
         f = create_gds(fn)
