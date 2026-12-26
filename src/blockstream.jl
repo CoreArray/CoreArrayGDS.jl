@@ -359,7 +359,8 @@ end
 
 """Reserve the id of a new stream; `write_stream!` allocates its blocks."""
 function reserve_id!(bc::BlockCollection)
-    while haskey(bc.streams, bc.next_id); bc.next_id += UInt32(1); end
+    # 0 stands for no stream: it follows the largest id, which a damaged block can have
+    while bc.next_id == 0 || haskey(bc.streams, bc.next_id); bc.next_id += UInt32(1); end
     id = bc.next_id
     bc.next_id += UInt32(1)
     return id

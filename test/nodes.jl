@@ -788,6 +788,12 @@ end
             @test read_gdsn(index_gdsn(f, "last")) == 1:2000
             close_gds(f)
         end
+        # the largest id: that of a new node was 0, which stands for no stream
+        write(fn, [good[1:y.abs_start+12]; fill(0xff, 4); good[y.abs_start+17:end]])
+        reopen(f -> (add_gdsn(f, "new", [1]); add_gdsn(f, "new2", [2])), fn, false)
+        reopen(fn) do f
+            @test read_gdsn(index_gdsn(f, "new")) == [1] && read_gdsn(index_gdsn(f, "new2")) == [2]
+        end
     end
 end
 
