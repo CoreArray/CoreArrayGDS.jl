@@ -153,7 +153,7 @@ function clusterapply_gdsn(node::AbstractGDSObj, margin::Integer, FUN;
     parts = Vector{Vector{Any}}(undef, length(ranges))
     @sync for (j, rng) in enumerate(ranges)
         Threads.@spawn begin
-            f = open_gds(filename)                      # own read handle per task
+            f = open_gds(filename; allow_error=true)    # own read handle per task
             try
                 parts[j] = _apply_collect(index_gdsn(f, path), m, FUN, rng, var_index != "none")
             finally

@@ -9,7 +9,7 @@ import Printf: @sprintf
 # ---------------------------------------------------------------------------
 
 """
-    open_gds(filename, readonly=true) -> GDSFile
+    open_gds(filename, readonly=true; allow_error=false) -> GDSFile
 
 Open a GDS file and load its node tree. The data are accessed through seeks and
 never loaded whole, so a single node can be read from a file far larger than
@@ -20,13 +20,17 @@ to the file at once, without rewriting the rest of the file.
 with [`register_url_handler`](@ref), e.g. `s3://`, `gs://`, `az://`); the file is
 then read over HTTP range requests, fetching only the bytes that are read.
 Network files are always read-only.
+
+A file that is damaged, e.g. not copied completely or not closed because of a crash, can
+be opened with `allow_error=true` for reading the data that are left.
 """
-function open_gds(filename::AbstractString, readonly::Bool=true, allow_dup::Bool=false)
+function open_gds(filename::AbstractString, readonly::Bool=true, allow_dup::Bool=false;
+                  allow_error::Bool=false)
     if _url_scheme(filename) === nothing
-        bc = open_blocks(filename; readonly)
+        bc = open_blocks(filename; readonly, allow_error)
     else
         readonly || throw(GDSFileError("Network GDS files are read-only; open with readonly=true"))
-        bc = open_blocks_url(filename)
+        bc = open_blocks_url(filename; allow_error)
     end
     try
         return GDSFile(String(filename), readonly, bc, load_tree(bc))

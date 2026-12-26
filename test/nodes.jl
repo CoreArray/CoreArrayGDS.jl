@@ -672,6 +672,67 @@ end
     end
 end
 
+@testset "damaged files" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", Int32.(1:10)); add_gdsn(f, "y", ["a", "b"])
+        append_gdsn(n, Int32.(11:1000))                     # in a second block
+        add_gdsn(f, "last", Int32.(1:1000))
+        add_gdsn(f, "z", [1.5, 2.5])
+        close_gds(f)
+        reopen(fn, false) do f                              # the data of "last" are at the end
+            write_gdsn(index_gdsn(f, "last"), Int32.(1:2000))
+        end
+        good = read(fn)
+        f = open_gds(fn)
+        blocks(name) = f.blocks.streams[index_gdsn(f, name).data_id].blocks
+        x1, x2 = blocks("x")
+        y, last = only(blocks("y")), blocks("last")[end]
+        close_gds(f)
+        @test last.abs_start + last.total_span == length(good)
+        gdspos(v) = take!((io = IOBuffer(); CoreArrayGDS.write_gdspos(io, v); io))
+        link(b, v) = (d = copy(good); d[b.abs_start+7:b.abs_start+12] = gdspos(v); d)
+        all_good = ["x", "y", "last", "z"]
+        for (damaged, readable) in [
+                [good; zeros(UInt8, 100)] => all_good,      # after a crash
+                [good; zeros(UInt8, 5)] => all_good,
+                [good; fill(0xff, 100)] => all_good,
+                good[1:end-1000] => ["x", "y", "z"],        # not copied completely
+                link(x1, 2^40) => ["y", "last", "z"],
+                link(x1, x2.abs_start + 1) => ["y", "last", "z"],
+                link(x1, y.abs_start) => ["y", "last", "z"],        # in another stream
+                link(x2, x2.abs_start) => all_good,         # opening such a file did not end
+                link(x2, x1.abs_start) => all_good]
+            write(fn, damaged)
+            for readonly in (true, false)
+                @test_throws CoreArrayGDS.StreamError open_gds(fn, readonly)
+            end
+            @test_throws "readonly=true" open_gds(fn, false; allow_error=true)
+            @test_throws CoreArrayGDS.StreamError cleanup_gds(fn)
+            @test read(fn) == damaged                       # nothing is changed
+            f = open_gds(fn; allow_error=true)
+            @test ls_gdsn(f) == all_good
+            for name in all_good
+                n = index_gdsn(f, name)
+                x = Dict("x" => 1:1000, "y" => ["a", "b"], "last" => 1:2000, "z" => [1.5, 2.5])[name]
+                if name in readable
+                    @test read_gdsn(n) == x
+                else
+                    @test_throws CoreArrayGDS.StreamError read_gdsn(n)
+                    @test read_gdsn(n, [1], [10]) == 1:10   # before the damaged part
+                end
+            end
+            close_gds(f)
+        end
+        write(fn, good)
+        for readonly in (true, false)
+            f = open_gds(fn, readonly; allow_error=true)
+            @test read_gdsn(index_gdsn(f, "last")) == 1:2000
+            close_gds(f)
+        end
+    end
+end
+
 @testset "damaged sizes do not need a huge amount of memory" begin
     with_gds() do fn
         f = create_gds(fn)

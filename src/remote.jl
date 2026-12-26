@@ -174,7 +174,7 @@ function _io_total_size(io::IO)
 end
 
 """Open the block container of a GDS file at a URL, read-only."""
-function open_blocks_url(url::AbstractString)
+function open_blocks_url(url::AbstractString; allow_error::Bool=false)
     io = _open_url(url)
-    return load_blocks(io, url, _io_total_size(io))
+    return load_blocks(io, url, _io_total_size(io); allow_error)
 end

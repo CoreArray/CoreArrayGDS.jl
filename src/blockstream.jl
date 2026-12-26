@@ -88,10 +88,10 @@ function _register!(bc::BlockCollection)
 end
 
 """Open the block container of an existing local file."""
-function open_blocks(path::AbstractString; readonly::Bool=false)
+function open_blocks(path::AbstractString; readonly::Bool=false, allow_error::Bool=false)
     io = open(path, readonly ? "r" : "r+")
     try
-        return load_blocks(io, path, Int64(filesize(path)); readonly)
+        return load_blocks(io, path, Int64(filesize(path)); readonly, allow_error)
     catch
         close(io)
         rethrow()
@@ -114,50 +114,71 @@ function _write_file_header(io::IO, version::UInt16, entry_id::UInt32)
 end
 
 # Scan a block container over any seekable `IO` (local file or remote stream).
-# Only the block headers are read.
-function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=true)
+# Only the block headers are read. A damaged file is an error unless `allow_error`: what
+# is wrong is then left out, as in gdsfmt. This is not possible for writing: the scan
+# might not find a new block after the damaged ones when the file is opened again.
+function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=true,
+                     allow_error::Bool=false)
     sz < GDS_CODE_START && throw(GDSFileError("'$path' is not a GDS file: too short"))
     seek(io, 0)
     read(io, length(GDS_FILE_PREFIX)) == GDS_FILE_PREFIX ||
         throw(GDSFileError("'$path' is not a GDS file: invalid magic prefix"))
     version = read_u16(io)
     entry_id = read_blockid(io)
+    damaged(msg) = readonly && allow_error ||
+        throw(StreamError("$msg. The file is damaged: use `readonly=true` and " *
+                          "`allow_error=true` to read what is left"))
 
     all = BlockInfo[]
     pos = Int64(GDS_CODE_START)
-    while pos <= sz - 2 * GDS_POS_SIZE
+    while pos <= sz - PREFIX_NONHEAD
         seek(io, pos)
         sizefield = read_gdspos(io)
-        nextfield = read_gdspos(io)
+        next = read_gdspos(io)
         span = sizefield & POS_MASK
         head = (sizefield & POS_HEAD_BIT) != 0
-        span < (head ? PREFIX_HEAD : PREFIX_NONHEAD) &&
-            throw(StreamError("Invalid block size ($span) at position $pos"))
-        push!(all, BlockInfo(pos, span, head, nextfield >= sz ? Int64(0) : nextfield))
+        if span < (head ? PREFIX_HEAD : PREFIX_NONHEAD)
+            damaged("Invalid block size ($span) at position $pos")
+            # It is unknown where the next block starts: a file can end with zeros after a crash.
+            break
+        end
+        if span > sz - pos
+            damaged("Invalid block size ($span) at position $pos, unexpected end of file")
+            span = sz - pos
+            head &= span >= PREFIX_HEAD
+        end
+        if next >= sz
+            damaged("Invalid position of the next block ($next), unexpected end of file")
+            next = Int64(0)
+        end
+        push!(all, BlockInfo(pos, span, head, next))
         pos += span
     end
+    pos < sz && damaged("Unexpected end of file")
 
-    by_abs = Dict{Int64,BlockInfo}(b.abs_start => b for b in all)
+    # Each head block and those linked to it are a stream. A block is in one stream only.
+    unlinked = Dict{Int64,BlockInfo}(b.abs_start => b for b in all if !b.head)
     streams = Dict{UInt32,BlockStream}()
-    used = Set{Int64}()
     maxid = UInt32(0)
     for hb in all
         hb.head || continue
         seek(io, _data_start(hb) - GDS_HEAD_SIZE)
         id = read_blockid(io)
         logsize = read_gdspos(io)
-        chain = BlockInfo[hb]; push!(used, hb.abs_start)
-        cur = hb
-        while cur.next_abs != 0
-            nb = get(by_abs, cur.next_abs, nothing)
-            nb === nothing && break
-            push!(chain, nb); push!(used, nb.abs_start)
-            cur = nb
+        chain = BlockInfo[hb]
+        while (next = chain[end].next_abs) != 0
+            b = pop!(unlinked, next, nothing)
+            if b === nothing
+                damaged("No block at position $next for the stream $id")
+                chain[end].next_abs = 0
+                break
+            end
+            push!(chain, b)
         end
-        streams[id] = BlockStream(id, logsize, chain)
+        get!(streams, id, BlockStream(id, logsize, chain))
         id > maxid && (maxid = id)
     end
-    unused = BlockInfo[b for b in all if !(b.abs_start in used)]
+    unused = BlockInfo[b for b in all if haskey(unlinked, b.abs_start)]
     return _register!(BlockCollection(io, String(path), readonly, version, entry_id,
         sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}()))
 end
