@@ -754,6 +754,34 @@ end
     end
 end
 
+@testset "deleting a node that has a stream of another one" begin
+    # this freed the stream, e.g. the root folder with all nodes
+    function other(what, f)
+        what == "data of x" ? index_gdsn(f, "x").data_id : what == "root" ? root_gdsn(f).ns_id :
+        what == "folder" ? index_gdsn(f, "d").ns_id : index_gdsn(f, "w").ns_id
+    end
+    with_gds() do fn
+        for what in ("data of x", "root", "folder", "itself"), field in (:data_id, :ns_id)
+            f = create_gds(fn)
+            add_gdsn(f, "x", [1, 2])
+            add_gdsn(addfolder_gdsn(f, "d"), "y", [3])
+            w = add_gdsn(f, "w", [4, 5])
+            setproperty!(w, field, other(what, f))
+            field == :ns_id && (w.changed = false)
+            close_gds(f)
+            f = open_gds(fn, false)
+            delete_gdsn(index_gdsn(f, "w"))
+            add_gdsn(f, "new", 1:100)
+            close_gds(f)
+            reopen(fn) do f
+                @test ls_gdsn(f) == ["x", "d", "new"]
+                @test read_gdsn(index_gdsn(f, "x")) == [1, 2] && read_gdsn(index_gdsn(f, "d/y")) == [3]
+                @test read_gdsn(index_gdsn(f, "new")) == 1:100
+            end
+        end
+    end
+end
+
 @testset "damaged sizes do not need a huge amount of memory" begin
     with_gds() do fn
         f = create_gds(fn)

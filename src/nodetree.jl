@@ -42,7 +42,18 @@ function load_tree(bc::BlockCollection)
     root = GDSRoot(; name = "", blocks = bc, ns_id = bc.entry_id)
     load!(root, read_namespace(stream_bytes(bc, bc.entry_id)))
     load_children!(root)
+    bc.readonly || find_shared!(bc, root)
     return root
+end
+
+# Note the streams that are claimed more than once by the nodes below and including `n`.
+# In a damaged file, a node can have the data or the metadata of another one.
+function find_shared!(bc::BlockCollection, n::AbstractGDSObj, claimed=Set{UInt32}())
+    for id in _streams(n)
+        id == 0 || (id in claimed ? push!(bc.shared, id) : push!(claimed, id))
+    end
+    foreach(c -> find_shared!(bc, c, claimed), children(n))
+    return nothing
 end
 
 load_children!(::AbstractGDSObj) = nothing

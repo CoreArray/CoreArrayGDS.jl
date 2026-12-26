@@ -58,7 +58,8 @@ The block streams of one GDS file, local or remote (C++ `CdBlockCollection`).
 `deferred` tells when changed metadata is written: at once (`false`, editing an
 existing file) or when the file is synchronized or closed (`true`, a new file).
 `readers` has the reader of each random-access stream that has been read in part, with
-the block it decompressed last; see `drop_reader!`.
+the block it decompressed last; see `drop_reader!`. `shared` has the streams that more
+than one node of a damaged file claims; see `find_shared!`.
 """
 mutable struct BlockCollection
     io::IO
@@ -72,6 +73,7 @@ mutable struct BlockCollection
     next_id::UInt32
     deferred::Bool
     readers::Dict{UInt32,Any}           # RA_Read by stream id, see pipe.jl
+    shared::Set{UInt32}
 end
 
 # --- open / create / close ---
@@ -104,7 +106,7 @@ function create_blocks(path::AbstractString)
     _write_file_header(io, GDS_FILE_VERSION, UInt32(1))
     return _register!(BlockCollection(io, String(path), false, GDS_FILE_VERSION,
         UInt32(1), Int64(GDS_CODE_START), Dict{UInt32,BlockStream}(), BlockInfo[],
-        UInt32(2), true, Dict{UInt32,Any}()))
+        UInt32(2), true, Dict{UInt32,Any}(), Set{UInt32}()))
 end
 
 function _write_file_header(io::IO, version::UInt16, entry_id::UInt32)
@@ -180,7 +182,7 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
     end
     unused = BlockInfo[b for b in all if haskey(unlinked, b.abs_start)]
     return _register!(BlockCollection(io, String(path), readonly, version, entry_id,
-        sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}()))
+        sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}(), Set{UInt32}()))
 end
 
 function close_blocks(bc::BlockCollection)
@@ -370,10 +372,13 @@ end
 patch_stream!(bc::BlockCollection, id::UInt32, off::Integer, bytes::AbstractVector{UInt8}) =
     _stream_write_at!(bc, _stream(bc, id), Int64(off), bytes)
 
-"""Free a stream: its blocks become unused (non-head, unchained). No error if missing."""
+"""
+Free a stream: its blocks become unused (non-head, unchained). Nothing is done if it is
+missing, or if it is shared: it may be the folder with all other nodes.
+"""
 function delete_stream!(bc::BlockCollection, id::UInt32)
     s = get(bc.streams, id, nothing)
-    s === nothing && return nothing
+    (s === nothing || id in bc.shared) && return nothing
     drop_reader!(bc, id)
     for b in s.blocks
         b.head = false                  # the span is unchanged: the head's 10
