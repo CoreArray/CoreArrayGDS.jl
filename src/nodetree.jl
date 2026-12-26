@@ -74,13 +74,7 @@ function load_node(u::GDSUnknown)
         end
         folder = folder.parent
     end
-    bytes = try
-        stream_bytes(u.blocks, u.ns_id)
-    catch e
-        e isa StreamError || rethrow()          # failing to read the file is still an error
-        u.message = "damaged metadata, " * sprint(showerror, e)
-        return u
-    end
+    bytes = stream_bytes(u.blocks, u.ns_id)     # failing to read the file is still an error
     n = try
         _load_node(u, bytes)
     catch e

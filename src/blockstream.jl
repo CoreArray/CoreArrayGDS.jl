@@ -177,7 +177,11 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
             end
             push!(chain, b)
         end
-        get!(streams, id, BlockStream(id, logsize, chain))
+        s = BlockStream(id, logsize, chain)
+        # a stream cannot be larger than its blocks: a damaged size is not used, as it could
+        # need a huge amount of memory
+        s.logical_size = min(logsize, _capacity(s))
+        get!(streams, id, s)
         id > maxid && (maxid = id)
     end
     unused = BlockInfo[b for b in all if haskey(unlinked, b.abs_start)]
@@ -229,7 +233,8 @@ end
 
 # --- reading streams ---
 
-has_stream(bc::BlockCollection, id::UInt32) = haskey(bc.streams, id)
+# The id 0 stands for no stream, even if a damaged block has it
+has_stream(bc::BlockCollection, id::UInt32) = id != 0 && haskey(bc.streams, id)
 
 function _stream(bc::BlockCollection, id::UInt32)
     s = get(bc.streams, id, nothing)
@@ -247,7 +252,7 @@ stream_bytes(bc::BlockCollection, id::UInt32) =
 """Read `len` bytes of stream `id` starting at logical offset `off` (0-based),
 reading only the bytes needed (memory-bounded)."""
 function stream_bytes_range(bc::BlockCollection, id::UInt32, off::Integer, len::Integer)
-    # before allocating memory: the size of the stream can be damaged
+    # before allocating memory: the numbers in a damaged file can be huge
     0 <= len <= bc.streamsize || throw(StreamError("Stream $id: cannot read $len bytes"))
     out = Vector{UInt8}(undef, len)
     _each_segment(_stream(bc, id), Int64(off), Int64(len)) do pos, rng

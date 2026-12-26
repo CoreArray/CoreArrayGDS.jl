@@ -252,7 +252,7 @@ end
 """The known positions in the data of a node, at first just those stored in the file."""
 function stream_index!(n::AbstractGDSArray)
     if n.index === nothing
-        bytes = n.index_id == 0 ? UInt8[] : stream_bytes(n.blocks, n.index_id)
+        bytes = has_stream(n.blocks, n.index_id) ? stream_bytes(n.blocks, n.index_id) : UInt8[]
         n.index = StreamIndex(DataWindow(raw_reader(n), raw_size(n)), load_index(n, bytes)...)
     end
     return n.index::StreamIndex

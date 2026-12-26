@@ -197,7 +197,7 @@ function digest_gdsn(obj::AbstractGDSObj, algo::AbstractString = "md5")
     obj isa AbstractGDSObjPipe && obj.data_id != 0 ||
         throw(GDSObjError("digest_gdsn: '$(full_name(obj))' has no data field"))
     bytes = stream_bytes(obj.blocks, obj.data_id)
-    if obj isa AbstractGDSArray && obj.index_id != 0
+    if obj isa AbstractGDSArray && has_stream(obj.blocks, obj.index_id)
         append!(bytes, stream_bytes(obj.blocks, obj.index_id))
     end
     return _digest_bytes(algo, bytes)

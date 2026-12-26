@@ -776,7 +776,7 @@ end
                 if name in readable
                     @test read_gdsn(n) == x
                 else
-                    @test_throws CoreArrayGDS.StreamError read_gdsn(n)
+                    @test_throws CoreArrayError read_gdsn(n)
                     @test read_gdsn(n, [1], [10]) == 1:10   # before the damaged part
                 end
             end
@@ -938,6 +938,7 @@ end
     with_gds() do fn
         f = create_gds(fn)
         n = add_gdsn(f, "x", Int32.(1:100)); m = add_gdsn(f, "z", Int32.(1:100_000); compress="ZIP_RA")
+        digest = digest_gdsn(n)
         size_at = CoreArrayGDS._data_start(f.blocks.streams[n.data_id].blocks[1]) - 6
         count_at = CoreArrayGDS._data_start(f.blocks.streams[m.data_id].blocks[1]) + 6
         close_gds(f)
@@ -947,9 +948,8 @@ end
         end
         reopen(fn) do f
             n, m = index_gdsn(f, "x"), index_gdsn(f, "z")
-            @test_throws CoreArrayGDS.StreamError read_gdsn(n)
-            @test_throws CoreArrayGDS.StreamError digest_gdsn(n)
-            @test read_gdsn(n, [11], [5]) == 11:15
+            @test read_gdsn(n) == 1:100 && read_gdsn(n, [11], [5]) == 11:15  # not damaged
+            @test digest_gdsn(n) == digest && objdesp_gdsn(n).size == 400
             for g in (() -> read_gdsn(m), () -> read_gdsn(m, [1], [5]))
                 @test (@allocated @test_throws "Invalid number of compression blocks" g()) < 2^26
             end
@@ -964,8 +964,7 @@ end
         close_gds(f)
         open(io -> (seek(io, size_at); CoreArrayGDS.write_gdspos(io, Int64(1) << 46)), fn, "r+")
         reopen(fn) do f
-            @test startswith(objdesp_gdsn(index_gdsn(f, "x")).message, "damaged metadata")
-            @test read_gdsn(index_gdsn(f, "y")) == [3]
+            @test read_gdsn(index_gdsn(f, "x")) == [1, 2] && read_gdsn(index_gdsn(f, "y")) == [3]
         end
     end
 end
