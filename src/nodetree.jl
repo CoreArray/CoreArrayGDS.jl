@@ -96,7 +96,9 @@ function _load_node(u::GDSUnknown, bytes::Vector{UInt8})
     base = (; u.name, u.flag, u.blocks, u.ns_id, u.parent)
     t = u.flag & FLAG_TYPE_MASK
     if t == FLAG_TYPE_CLASS
-        classname, _, ns = read_named_object(bytes)
+        classname, version, ns = read_named_object(bytes)
+        version <= GDS_FILE_VERSION || throw(SerialError(
+            "the version v$(version >> 8).$(version & 0xff) of '$classname' is not supported"))
         T = get(CLASS_TYPES, classname, nothing)
         T === nothing && return load!(GDSUnknown(; base..., classname), ns)
         return load!(T(; base...), ns)
@@ -112,7 +114,7 @@ end
 # The nodes in the folder are not loaded yet, see `load_children!`
 function load!(n::ANY_FOLDER, ns::VarList)
     load_attr!(n, ns)
-    count = Int(prop_int(ns, "DIRCNT", 0))
+    count = Int(prop_int(ns, "DIRCNT"))
     count <= 0 && return n
     io = record_io(ns, "DIRLIST")
     for _ in 1:count
@@ -131,13 +133,13 @@ end
 load!(n::GDSLabel, ns::VarList) = load_attr!(n, ns)
 
 function load!(n::GDSVirtualFolder, ns::VarList)
-    has_prop(ns, "FILENAME") && (n.filename = prop_str(ns, "FILENAME"))
+    n.filename = prop_str(ns, "FILENAME")
     return load_attr!(n, ns)
 end
 
 function load!(n::GDSUnknown, ns::VarList)
-    n.data_id = prop_id(ns, "DATA")
-    n.index_id = prop_id(ns, "INDEX")
+    n.data_id = prop_id(ns, "DATA", 0)
+    n.index_id = prop_id(ns, "INDEX", 0)
     return load_attr!(n, ns)
 end
 
@@ -146,24 +148,27 @@ load!(n::GDSStreamContainer, ns::VarList) = load_pipe!(load_attr!(n, ns), ns)
 function load!(n::AbstractGDSArray, ns::VarList)
     load_pipe!(load_attr!(n, ns), ns)
     n.dim = load_dim(ns)
-    n.index_id = prop_id(ns, "INDEX")
     load_extra!(n, ns)
     return n
 end
 
 # properties of some array types only
 load_extra!(::AbstractGDSArray, ::VarList) = nothing
-load_extra!(n::GDSFixedStr, ns::VarList) = (n.esize = Int(prop_int(ns, "ESIZE", 0)); nothing)
+load_extra!(n::Union{ANY_VLINT,GDSSpArray}, ns::VarList) =
+    (n.index_id = prop_id(ns, "INDEX"); nothing)
+load_extra!(n::Union{ANY_VLSTR,GDSRLEArray}, ns::VarList) =     # strings had none in older versions
+    (n.index_id = prop_id(ns, "INDEX", 0); nothing)
+load_extra!(n::GDSFixedStr, ns::VarList) = (n.esize = Int(prop_int(ns, "ESIZE")); nothing)
 function load_extra!(n::GDSPackedReal, ns::VarList)
-    has_prop(ns, "OFFSET") && (n.offset = Float64(ns.props["OFFSET"].value))
-    has_prop(ns, "SCALE") && (n.scale = Float64(ns.props["SCALE"].value))
+    n.offset = prop_float(ns, "OFFSET")
+    n.scale = prop_float(ns, "SCALE")
     return nothing
 end
 
 # ATTRCNT/ATTRLIST: each attribute is a UTF-16 name + a CdAny value.
 function load_attr!(n::AbstractGDSObj, ns::VarList)
-    count = Int(prop_int(ns, "ATTRCNT", 0))
-    (count > 0 && has_prop(ns, "ATTRLIST")) || return n
+    count = Int(prop_int(ns, "ATTRCNT"))
+    count > 0 || return n
     io = record_io(ns, "ATTRLIST")
     for _ in 1:count
         name = read_str_utf16(io)
@@ -191,10 +196,10 @@ end
 
 # DIM is a short record (or record) of DCNT little-endian Int32 values.
 function load_dim(ns::VarList)
-    count = Int(prop_int(ns, "DCNT", 0))
-    count <= 0 && return Int[]
-    io = ns.props["DIM"].typeid == osShortRec ? IOBuffer(shortrec_bytes(ns, "DIM")) :
-                                                record_io(ns, "DIM")
+    count = Int(prop_int(ns, "DCNT"))
+    p = get_prop(ns, "DIM")
+    p.len == 4 * count || throw(SerialError("The property 'DIM' has an invalid size"))
+    io = p.typeid == osShortRec ? IOBuffer(shortrec_bytes(ns, "DIM")) : record_io(ns, "DIM")
     # CoreArray stores dimensions outermost-first (row-major); reverse to the
     # column-major (R/Julia) orientation so the linear data reshapes correctly.
     return reverse!(Int[read_i32(io) for _ in 1:count])

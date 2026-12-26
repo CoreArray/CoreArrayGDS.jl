@@ -733,6 +733,56 @@ end
     end
 end
 
+@testset "nodes without a property that they must have" begin
+    # e.g. a folder without the number of its nodes looked like an empty one, and adding a
+    # node to it would have removed the others
+    propname(s) = take!((io = IOBuffer(); CoreArrayGDS.write_propname(io, s); io))
+    function replace_bytes!(f, n, old, new)
+        bytes = CoreArrayGDS.stream_bytes(f.blocks, n.ns_id)
+        i = first(findfirst(old, bytes))
+        bytes[i:i+length(new)-1] = new
+        CoreArrayGDS.write_stream!(f.blocks, n.ns_id, bytes)
+    end
+    with_gds() do fn
+        f = create_gds(fn)
+        d = addfolder_gdsn(f, "d"); add_gdsn(d, "x", [1])
+        CoreArrayGDS._insert!(root_gdsn(f), GDSVirtualFolder(; name="link", filename="other.gds",
+            flag=CoreArrayGDS.FLAG_TYPE_VIRTUAL_FOLDER, blocks=f.blocks))
+        write(fn * ".txt", "text"); addfile_gdsn(f, "file", fn * ".txt")
+        for s in ("int32", "vl_int", "sp.int32", "rle.int32", "packedreal16")
+            add_gdsn(f, s, [1, 2]; storage=s)
+        end
+        add_gdsn(f, "fstring", ["a", "bc"]; storage="fstring"); add_gdsn(f, "string", ["a", "bc"])
+        close_gds(f)
+        good = read(fn)
+        for (name, props) in ["d" => ["DIRCNT", "DIRLIST", "ATTRCNT"], "link" => ["FILENAME"], "file" => ["DATA"],
+                "int32" => ["DCNT", "DIM", "DATA", "ATTRCNT"], "vl_int" => ["INDEX"], "sp.int32" => ["INDEX"],
+                "packedreal16" => ["OFFSET", "SCALE"], "fstring" => ["ESIZE"]], p in props
+            write(fn, good)
+            f = open_gds(fn, false)
+            replace_bytes!(f, index_gdsn(f, name), propname(p), propname(p[1:end-1] * "z"))
+            close_gds(f)
+            reopen(fn) do f
+                n = index_gdsn(f, name)
+                @test n isa GDSUnknown && occursin("No property named '$p'", objdesp_gdsn(n).message)
+                @test read_gdsn(index_gdsn(f, "string")) == ["a", "bc"]
+            end
+        end
+        # dimensions, and a version from the future
+        dint32 = take!((io = IOBuffer(); CoreArrayGDS.write_classname(io, "dInt32"); io))
+        for (old, new, msg) in (([propname("DCNT"); 0x01], [propname("DCNT"); 0x02], "'DIM' has an invalid size"),
+                                ([0x00; 0x01; dint32], [0x00; 0x02; dint32], "v2.0 of 'dInt32'"))
+            write(fn, good)
+            reopen(f -> replace_bytes!(f, index_gdsn(f, "int32"), old, new), fn, false)
+            reopen(f -> (@test occursin(msg, objdesp_gdsn(index_gdsn(f, "int32")).message)), fn)
+        end
+        # the root folder
+        write(fn, good)
+        reopen(f -> replace_bytes!(f, root_gdsn(f), propname("DIRCNT"), propname("DIRCNz")), fn, false)
+        @test_throws "No property named 'DIRCNT'" open_gds(fn)
+    end
+end
+
 @testset "a folder containing itself" begin
     # opening such a file ended with a stack overflow
     with_gds() do fn

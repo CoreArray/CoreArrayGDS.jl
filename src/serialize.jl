@@ -122,14 +122,19 @@ end
 
 # --- typed accessors ---
 
-prop_int(ns::VarList, name::AbstractString) = Int64(ns.props[name].value)
-prop_id(ns::VarList, name::AbstractString, default=UInt32(0)) =
-    has_prop(ns, name) ? UInt32(ns.props[name].value) : default
-prop_str(ns::VarList, name::AbstractString) = String(ns.props[name].value)::String
-
-function prop_int(ns::VarList, name::AbstractString, default)
-    has_prop(ns, name) ? Int64(ns.props[name].value) : default
+# Without a default, it is an error if there is no such property: the metadata are damaged.
+function get_prop(ns::VarList, name::AbstractString)
+    p = get(ns.props, name, nothing)
+    p === nothing && throw(SerialError("No property named '$name'"))
+    return p
 end
+
+prop_int(ns::VarList, name::AbstractString) = Int64(get_prop(ns, name).value)
+prop_int(ns::VarList, name::AbstractString, default) = has_prop(ns, name) ? prop_int(ns, name) : default
+prop_id(ns::VarList, name::AbstractString) = UInt32(get_prop(ns, name).value)
+prop_id(ns::VarList, name::AbstractString, default) = has_prop(ns, name) ? prop_id(ns, name) : default
+prop_float(ns::VarList, name::AbstractString) = Float64(get_prop(ns, name).value)
+prop_str(ns::VarList, name::AbstractString) = String(get_prop(ns, name).value)::String
 
 """
     record_io(ns, name) -> IOBuffer
@@ -138,7 +143,7 @@ Return an `IOBuffer` over the owning buffer, positioned at the start of an
 `osRecord` property's content.
 """
 function record_io(ns::VarList, name::AbstractString)
-    p = ns.props[name]
+    p = get_prop(ns, name)
     p.typeid == osRecord || throw(SerialError("Property '$name' is not a record"))
     io = IOBuffer(ns.buf)
     seek(io, p.offset)
@@ -146,7 +151,7 @@ function record_io(ns::VarList, name::AbstractString)
 end
 
 """Return an `osShortRec` property's raw bytes."""
-shortrec_bytes(ns::VarList, name::AbstractString) = ns.props[name].value::Vector{UInt8}
+shortrec_bytes(ns::VarList, name::AbstractString) = get_prop(ns, name).value::Vector{UInt8}
 
 # --- named-object framing (ToObj in dSerial.cpp) -------------------------
 # A class object stream is [length:6][varcount:2][version:2][classname][props].
