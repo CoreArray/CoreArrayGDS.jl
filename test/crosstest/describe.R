@@ -1,5 +1,6 @@
 # Rscript describe.R file.gds nodes.txt tree.txt: the description of each node by
-# objdesp.gdsn and the tree printed by gdsfmt. Nodes in linked files are left out.
+# objdesp.gdsn, the digest of its data ("" if it has none, "?" without the package digest)
+# and the tree printed by gdsfmt. Nodes in linked files are left out.
 source("common.R")
 options(gds.crayon=FALSE)
 fn <- commandArgs(trailingOnly=TRUE)
@@ -8,13 +9,16 @@ con <- file(fn[2], "w")
 for (path in ls.gdsn(f, include.hidden=TRUE, recursive=TRUE))
 {
     if (grepl("^virtual/", path)) next
-    d <- objdesp.gdsn(index.gdsn(f, path))
+    n <- index.gdsn(f, path)
+    d <- objdesp.gdsn(n)
+    md5 <- if (!requireNamespace("digest", quietly=TRUE)) "?" else
+        tryCatch(digest.gdsn(n, "md5"), error=function(e) "")
     num <- function(x) format(x, scientific=FALSE, trim=TRUE)
     txt <- function(x) if (is.null(x)) "" else x
     ratio <- if (is.null(d$cpratio) || is.nan(d$cpratio)) "NA" else num(round(1e6*d$cpratio))
     size <- if (is.nan(d$size)) "-1" else num(d$size)
     writeLines(paste(path, d$name, d$storage, d$trait, d$type, paste(d$dim, collapse="x"),
-        txt(d$encoder), txt(d$compress), ratio, size, tolower(d$hidden), sep="\t"), con)
+        txt(d$encoder), txt(d$compress), ratio, size, tolower(d$hidden), md5, sep="\t"), con)
 }
 close(con)
 tree <- capture.output(print(f, all=TRUE))

@@ -62,7 +62,7 @@ jobs:
       - name: Install gdsfmt
         run: |
           install.packages("BiocManager")
-          BiocManager::install("gdsfmt", ask = FALSE, update = FALSE)
+          BiocManager::install(c("gdsfmt", "digest"), ask = FALSE, update = FALSE)
           print(packageVersion("gdsfmt"))
         shell: Rscript {0}
       - uses: julia-actions/setup-julia@v2

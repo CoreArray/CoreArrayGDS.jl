@@ -170,11 +170,10 @@ end
 
 import MD5, SHA
 
-# Hash the node's raw on-disk DATA-stream bytes (what R's digest.gdsn,
-# action="none" hashes via GetOwnBlockStream -> vAllocStream). For an
-# uncompressed node these are the little-endian element bytes; for a compressed
-# node they are the compressed stream. Either way they are the literal on-disk
-# bytes, so the digest is byte-identical to R's for the same file.
+# Hash the bytes in the streams of a node, as digest.gdsn(, action="none") does in R
+# (GetOwnBlockStream): the data, compressed or not, and then the checkpoints for
+# random access, which only some types have. These are the literal on-disk bytes, so
+# the digest is identical to R's for the same file.
 function _digest_bytes(algo::AbstractString, data::Vector{UInt8})
     a = lowercase(algo)
     a == "md5"    && return bytes2hex(MD5.md5(data))
@@ -190,13 +189,18 @@ end
 
 Hexadecimal hash digest of a node's raw on-disk data, matching R's
 `digest.gdsn(node, algo, action="none")` byte-for-byte (it hashes the same
-on-disk data stream). `algo` is one of `"md5"`, `"sha1"`, `"sha256"`,
-`"sha384"`, `"sha512"`. Use this to compare data integrity across platforms.
+on-disk streams: the data and, for types like strings, the table for random
+access). `algo` is one of `"md5"`, `"sha1"`, `"sha256"`, `"sha384"`, `"sha512"`.
+Use this to compare data integrity across platforms.
 """
 function digest_gdsn(obj::AbstractGDSObj, algo::AbstractString = "md5")
     obj isa AbstractGDSObjPipe && obj.data_id != 0 ||
         throw(GDSObjError("digest_gdsn: '$(full_name(obj))' has no data field"))
-    return _digest_bytes(algo, stream_bytes(obj.blocks, obj.data_id))
+    bytes = stream_bytes(obj.blocks, obj.data_id)
+    if obj isa AbstractGDSArray && obj.index_id != 0
+        append!(bytes, stream_bytes(obj.blocks, obj.index_id))
+    end
+    return _digest_bytes(algo, bytes)
 end
 
 """

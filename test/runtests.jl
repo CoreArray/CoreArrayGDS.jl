@@ -407,6 +407,7 @@ end
             w = create_gds(tmp)
             add_gdsn(w, "iv", Int32[1,2,3])
             add_gdsn(w, "fv", [1.0, 2.5, NaN, 4.0])
+            add_gdsn(w, "str", string.(1:70_000))
             close_gds(w)
             f = open_gds(tmp)
             # digest of the raw on-disk data stream (matches R digest.gdsn exactly)
@@ -415,6 +416,8 @@ end
                   "4636993d3e1da4e9d6b8f87b79e8f7c6d018580d52661950eabc3845c5897a4d"
             @test length(digest_gdsn(index_gdsn(f, "iv"), "sha1")) == 40
             @test length(digest_gdsn(index_gdsn(f, "iv"), "sha512")) == 128
+            # ... and of the table for random access, the value is from R
+            @test digest_gdsn(index_gdsn(f, "str")) == "676c8c6d8f0a07c69dd6a9612a492e99"
             # summarize (NaN excluded)
             s = summarize_gdsn(index_gdsn(f, "fv"))
             @test s.min == 1.0 && s.max == 4.0 && s.num_na == 1 && s.n == 4

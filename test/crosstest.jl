@@ -219,10 +219,12 @@ function describe_like_r(dir, fn)
     f = open_gds(joinpath(dir, fn))
     for line in eachline(joinpath(dir, "nodes.txt"))
         path, expected = split(line, '\t'; limit=2)
-        d = objdesp_gdsn(index_gdsn(f, path))
+        n = index_gdsn(f, path)
+        d = objdesp_gdsn(n)
+        md5 = endswith(expected, '?') ? "?" : n isa CoreArrayGDS.AbstractGDSObjPipe ? digest_gdsn(n) : ""
         ratio = isnan(d.cpratio) ? "NA" : string(round(Int, 1e6 * d.cpratio))
         got = join((d.name, d.storage, d.trait, d.gds_type, join(d.dim, "x"), d.encoder,
-            d.compress, ratio, d.size, d.hidden), '\t')
+            d.compress, ratio, d.size, d.hidden, md5), '\t')
         got == expected || println(stderr, "R:     ", expected, "\nJulia: ", got)
         @test got == expected
     end
