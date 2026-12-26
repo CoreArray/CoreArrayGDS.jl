@@ -755,8 +755,8 @@ end
         add_gdsn(f, "fstring", ["a", "bc"]; storage="fstring"); add_gdsn(f, "string", ["a", "bc"])
         close_gds(f)
         good = read(fn)
-        for (name, props) in ["d" => ["DIRCNT", "DIRLIST", "ATTRCNT"], "link" => ["FILENAME"], "file" => ["DATA"],
-                "int32" => ["DCNT", "DIM", "DATA", "ATTRCNT"], "vl_int" => ["INDEX"], "sp.int32" => ["INDEX"],
+        for (name, props) in ["d" => ["DIRCNT", "DIRLIST"], "link" => ["FILENAME"], "file" => ["DATA"],
+                "int32" => ["DCNT", "DIM", "DATA"], "vl_int" => ["INDEX"], "sp.int32" => ["INDEX"],
                 "packedreal16" => ["OFFSET", "SCALE"], "fstring" => ["ESIZE"]], p in props
             write(fn, good)
             f = open_gds(fn, false)
@@ -780,6 +780,30 @@ end
         write(fn, good)
         reopen(f -> replace_bytes!(f, root_gdsn(f), propname("DIRCNT"), propname("DIRCNz")), fn, false)
         @test_throws "No property named 'DIRCNT'" open_gds(fn)
+    end
+end
+
+@testset "damaged attributes" begin
+    # the attributes before the damaged one are kept, and the data can be read
+    with_gds() do fn
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", [1, 2])
+        for n in (n, root_gdsn(f)), (name, v) in ("a" => 1, "b" => "text", "c" => 2)
+            put_attr_gdsn(n, name, v)
+        end
+        close_gds(f)
+        f = open_gds(fn, false)
+        for n in (index_gdsn(f, "x"), root_gdsn(f))
+            bytes = CoreArrayGDS.stream_bytes(f.blocks, n.ns_id)
+            i = first(findfirst(codeunits("\x04text"), bytes))
+            bytes[i-1] = 0xee                               # the type of "b"
+            CoreArrayGDS.write_stream!(f.blocks, n.ns_id, bytes)
+        end
+        close_gds(f)
+        f = @test_logs (:warn, r"Only 1 of 3 attributes of '/' ") (:warn, r"Only 1 of 3 attributes of '/x' ") open_gds(fn)
+        @test get_attr_gdsn(root_gdsn(f)) == get_attr_gdsn(index_gdsn(f, "x")) == ["a" => 1]
+        @test read_gdsn(index_gdsn(f, "x")) == [1, 2]
+        close_gds(f)
     end
 end
 

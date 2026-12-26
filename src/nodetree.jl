@@ -165,14 +165,20 @@ function load_extra!(n::GDSPackedReal, ns::VarList)
     return nothing
 end
 
-# ATTRCNT/ATTRLIST: each attribute is a UTF-16 name + a CdAny value.
+# ATTRCNT/ATTRLIST: each attribute is a UTF-16 name + a CdAny value. If one is damaged,
+# those before it are kept, and the data of the node can still be read.
 function load_attr!(n::AbstractGDSObj, ns::VarList)
-    count = Int(prop_int(ns, "ATTRCNT"))
+    count = Int(prop_int(ns, "ATTRCNT", 0))
     count > 0 || return n
-    io = record_io(ns, "ATTRLIST")
-    for _ in 1:count
-        name = read_str_utf16(io)
-        n.attr[name] = read_cdany(io)
+    try
+        io = record_io(ns, "ATTRLIST")
+        for _ in 1:count
+            name = read_str_utf16(io)
+            n.attr[name] = read_cdany(io)
+        end
+    catch e
+        e isa InterruptException && rethrow()
+        @warn "Only $(length(n.attr)) of $count attributes of '$(full_name(n))' could be loaded" exception=e
     end
     return n
 end
