@@ -378,7 +378,7 @@ function _read_range!(out::Vector{T}, ::GDSSpArray, w::DataWindow, x::StreamInde
     e, pos = position_before(x, e0)
     record = (e, pos)
     stop = e0 + length(out)
-    while e < stop && pos < w.size
+    while e < stop
         record = (e, pos)
         w.mark = pos
         nzero = int_at(w, pos, 2)

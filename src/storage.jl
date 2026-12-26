@@ -105,6 +105,11 @@ end
 
 # --- strings ---
 
+# An element of variable length takes at least one byte. This is checked first, as damaged
+# dimensions could need a huge amount of memory.
+_check_count(raw::Vector{UInt8}, n::Int) = n <= length(raw) ||
+    throw(GDSArrayError("Data too short: $(length(raw)) bytes for $n elements"))
+
 # Read one code unit, little-endian.
 _read_unit(io::IO, ::Type{U}) where {U} = ltoh(read(io, U))
 
@@ -148,6 +153,13 @@ function decode_fixed_str(raw::Vector{UInt8}, n::Int, esize::Int, ::Type{U}) whe
     return out
 end
 
+# The number of code units of the string that follows, which should be in the data
+function _read_strlen(io::IOBuffer, ::Type{U}) where {U}
+    len = read_packed_u64(io)
+    len <= bytesavailable(io) ÷ sizeof(U) || throw(GDSArrayError("Invalid string length"))
+    return Int(len)
+end
+
 """
     decode_indexed_str(raw, n, U) -> Vector{String}
 
@@ -155,11 +167,12 @@ Decode `n` indexed-variable strings: a packed code-unit count followed by that
 many code units. Covers dStr8/dStr16/dStr32 (dStrGDS.h CdString).
 """
 function decode_indexed_str(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
+    _check_count(raw, n)
     io = IOBuffer(raw)
     out = Vector{String}(undef, n)
     if U === UInt8                               # UTF-8 fast path: slice the byte run
         for i in 1:n
-            len = Int(read_packed_u64(io))
+            len = _read_strlen(io, U)
             p = position(io)
             out[i] = String(raw[p+1 : p+len])
             skip(io, len)
@@ -167,7 +180,7 @@ function decode_indexed_str(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
         return out
     end
     @inbounds for i in 1:n
-        len = Int(read_packed_u64(io))
+        len = _read_strlen(io, U)
         units = Vector{U}(undef, len)
         for j in 1:len
             units[j] = _read_unit(io, U)
@@ -184,6 +197,7 @@ Decode `n` NUL-terminated strings (code units until a zero unit). Covers
 dVStr8/dVStr16/dVStr32 (dStrGDS.h CdCString).
 """
 function decode_cstr(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
+    _check_count(raw, n)
     out = Vector{String}(undef, n)
     if U === UInt8                               # UTF-8 fast path: slice up to each NUL
         pos = 0; len = length(raw)
@@ -192,6 +206,7 @@ function decode_cstr(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
             while pos < len && raw[pos + 1] != 0x00
                 pos += 1
             end
+            pos < len || throw(GDSArrayError("Unexpected end of the data"))
             out[i] = String(raw[start+1 : pos])
             pos += 1                             # skip the NUL terminator
         end
@@ -200,7 +215,7 @@ function decode_cstr(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
     io = IOBuffer(raw)
     @inbounds for i in 1:n
         units = U[]
-        while !eof(io)
+        while true
             u = _read_unit(io, U)
             u == 0 && break
             push!(units, u)
@@ -224,7 +239,6 @@ function decode_sparse(raw::Vector{UInt8}, total::Int, ::Type{T}) where {T}
     io = IOBuffer(raw)
     produced = 0
     while produced < total
-        eof(io) && break
         nzero = _read_nzero(io)
         if nzero == 0
             produced += 1
@@ -252,6 +266,7 @@ Decode `total` variable-length integers (7 bits/byte, 0x80 continuation; a 9th
 continuation forces bit 63). Signed values are zig-zag encoded. (dVLIntGDS.h.)
 """
 function decode_vlint(raw::Vector{UInt8}, total::Int, signed::Bool)
+    _check_count(raw, total)
     out = Vector{signed ? Int64 : UInt64}(undef, total)
     len = length(raw)
     pos = 1                                  # 1-based index into `raw` (bounds-checked)

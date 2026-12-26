@@ -672,6 +672,37 @@ end
     end
 end
 
+@testset "data that end too early" begin
+    # missing NUL-terminated strings were read as "", and missing sparse elements as 0
+    data = ["sp.int32" => [0, 0, 5, 0, 7, 0, 0], "cstring" => ["a", "bc", "d"], "cstring16" => ["a", "bc"],
+            "string" => ["a", "bc", "d"], "string16" => ["a", "bc"], "fstring" => ["a", "bc"],
+            "vl_int" => [1, 2, 3], "vl_uint" => [1, 2, 3], "rle.int32" => [1, 1, 2],
+            "rle.string" => ["a", "a"], "bit2" => [1, 2, 3], "packedreal16" => [1, 2], "int32" => [1, 2, 3]]
+    with_gds() do fn
+        f = create_gds(fn)
+        for (s, x) in data, compress in ("", "ZIP_RA", "ZIP")
+            n = add_gdsn(f, s * compress, x; storage=s, compress)
+            n.dim = [length(x) + 5]                         # as if damaged
+            occursin(r"^(vl_|c?string)", s) || continue
+            m = add_gdsn(f, s * compress * "huge", x; storage=s, compress)
+            m.dim = [2^31 - 1]
+        end
+        close_gds(f)
+        reopen(fn) do f
+            for (s, x) in data, compress in ("", "ZIP_RA", "ZIP")
+                n = index_gdsn(f, s * compress)
+                @test_throws Exception read_gdsn(n)
+                @test_throws Exception read_gdsn(n, [2], [length(x) + 4])
+                compress == "ZIP" || @test read_gdsn(n, [1], [2]) == x[1:2]
+            end
+            for name in filter(endswith("huge"), ls_gdsn(f))        # no memory for the elements
+                n = index_gdsn(f, name)
+                @test (@allocated @test_throws GDSArrayError read_gdsn(n)) < 2^26
+            end
+        end
+    end
+end
+
 @testset "after an error, elements that are not damaged are read correctly" begin
     # The third string becomes shorter, and what is left of it is taken as one more string:
     # the positions found in the data are wrong up to the next checkpoint in the file. They
