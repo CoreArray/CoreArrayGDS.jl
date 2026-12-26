@@ -865,6 +865,26 @@ end
     end
 end
 
+@testset "a virtual folder linked to the file it is in" begin
+    with_gds() do fn
+        other = joinpath(dirname(fn), "other.gds")
+        close_gds(create_gds(other))
+        f = create_gds(fn)
+        for (name, filename) in ("self" => basename(fn), "path" => joinpath(".", basename(fn)),
+                                 "other" => "other.gds", "none" => "none.gds")
+            CoreArrayGDS._insert!(root_gdsn(f), GDSVirtualFolder(; name, filename,
+                flag=CoreArrayGDS.FLAG_TYPE_VIRTUAL_FOLDER, blocks=f.blocks))
+        end
+        close_gds(f)
+        reopen(fn) do f
+            d = [objdesp_gdsn(index_gdsn(f, name)) for name in ls_gdsn(f)]
+            @test [x.good for x in d] == [false, false, true, false]
+            @test all(x -> occursin("links back to the GDS file", x.message), d[1:2])
+            @test !occursin("links back", d[4].message)
+        end
+    end
+end
+
 @testset "a folder containing itself" begin
     # opening such a file ended with a stack overflow
     with_gds() do fn

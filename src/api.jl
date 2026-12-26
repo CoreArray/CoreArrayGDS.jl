@@ -214,8 +214,12 @@ _problem(n::GDSUnknown) = isempty(n.message) ? "unknown type '$(n.classname)'" :
 _problem(n::AbstractGDSObj) =
     _pipe(n) isa PipeUnknown ? "unknown compression '$(coder_name(_pipe(n)))'" : ""
 function _problem(n::GDSVirtualFolder)
+    path = joinpath(dirname(n.blocks.path), n.filename)
+    if path == n.blocks.path || ispath(path) && samefile(path, n.blocks.path)
+        return "the virtual folder links back to the GDS file '$(n.filename)' containing it"
+    end
     try
-        close_gds(open_gds(joinpath(dirname(n.blocks.path), n.filename)))
+        close_gds(open_gds(path))
         return ""
     catch e
         return sprint(showerror, e)
