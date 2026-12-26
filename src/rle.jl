@@ -209,7 +209,7 @@ decode(::GDSRLEArray{T}, raw::Vector{UInt8}, total::Int) where {T} =
 
 function span_reader(n::GDSRLEArray{T}) where {T}
     c = RLECursor{T}(stream_index!(n), prod(n.dim))
-    return (e0, m) -> rle_read!(Vector{T}(undef, m), c, e0)
+    return (e0, m) -> forget_if_error(() -> rle_read!(Vector{T}(undef, m), c, e0), n)
 end
 
 # ---------------------------------------------------------------------------

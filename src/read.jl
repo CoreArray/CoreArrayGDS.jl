@@ -276,8 +276,22 @@ end
 function read_range(n::Union{ANY_VLINT,ANY_VLSTR,GDSSpArray}, e0::Int, m::Int)
     x = stream_index!(n)
     out = Vector{read_type(n)}(undef, m)
-    x.last_elem, x.last_pos = _read_range!(out, n, x.window, x, Int64(e0))
+    forget_if_error(n) do
+        x.last_elem, x.last_pos = _read_range!(out, n, x.window, x, Int64(e0))
+    end
     return out
+end
+
+# If reading fails, the data are damaged. The elements before the error may be so as well,
+# and then the positions found there are wrong: only those in the file are used again, so
+# that the elements which are not damaged can still be read.
+function forget_if_error(f, n::AbstractGDSArray)
+    try
+        return f()
+    catch
+        n.index = nothing
+        rethrow()
+    end
 end
 
 # Each method returns the element and the byte where the next read can go on.

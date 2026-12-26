@@ -672,6 +672,35 @@ end
     end
 end
 
+@testset "after an error, elements that are not damaged are read correctly" begin
+    # The third string becomes shorter, and what is left of it is taken as one more string:
+    # the positions found in the data are wrong up to the next checkpoint in the file. They
+    # were used again after an error.
+    N = 140_000
+    x = [k == 3 ? "ab\x01c" : "s$(k % 10)" for k in 1:N]
+    for compress in ("", "ZIP_RA:16K")
+        with_gds() do fn
+            f = create_gds(fn)
+            n = add_gdsn(f, "x", x; compress)
+            raw = CoreArrayGDS.decompress(n.pipe, CoreArrayGDS.stream_bytes(n.blocks, n.data_id))
+            raw[first(findfirst(codeunits("\x04ab\x01c"), raw))] = 0x02
+            raw[end-149] = 0xff                             # the length of the string N - 49
+            bytes, n.pipe = CoreArrayGDS.compress_data(n.pipe, raw)
+            CoreArrayGDS.write_stream!(n.blocks, n.data_id, bytes)
+            CoreArrayGDS.set_changed!(n)
+            close_gds(f)
+            reopen(fn) do f
+                n = index_gdsn(f, "x")
+                for r in (2:N, N-9:N, 66_000:N)
+                    @test_throws CoreArrayError read_gdsn(n, [first(r)], [length(r)])
+                    @test all(k -> read_gdsn(n, [k], [5]) == x[k:k+4], (66_000, 80_000, 135_000))
+                    @test read_gdsn(n, [1], [2]) == x[1:2]
+                end
+            end
+        end
+    end
+end
+
 @testset "demo file" begin
     # written by an old version of gdsfmt, with version 1.0 of the RA streams
     fn = joinpath(@__DIR__, "..", "demo", "data", "ceu_exon.gds")
