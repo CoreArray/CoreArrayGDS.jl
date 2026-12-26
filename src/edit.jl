@@ -121,7 +121,8 @@ end
 function getfile_gdsn(obj::AbstractGDSObj, filename::AbstractString)
     obj isa GDSStreamContainer ||
         throw(GDSObjError("getfile_gdsn: '$(full_name(obj))' is not a file node"))
-    write(filename, _file_bytes(obj))
+    bytes = _file_bytes(obj)
+    open(io -> write_bytes(io, bytes), filename, "w")
     return filename
 end
 
@@ -272,13 +273,6 @@ function readmode_gdsn(obj::AbstractGDSObj)
     obj.dim[end] = inner == 0 ? 0 : count ÷ inner
     set_changed!(obj)
     return obj
-end
-
-# Complete all nodes in write mode below and including `n`
-function close_writers!(n::AbstractGDSObj)
-    foreach(close_writers!, children(n))
-    readmode_gdsn(n)
-    return nothing
 end
 
 """

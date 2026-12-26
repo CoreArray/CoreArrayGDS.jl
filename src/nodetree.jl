@@ -336,3 +336,22 @@ function save_changed!(n::AbstractGDSObj)
     n.changed && save!(n)
     return nothing
 end
+
+"""
+Call `f(node)` for each node in the tree below and including `n`, children first. After an
+error it goes on with the other nodes; the first error is returned, or `nothing`.
+"""
+function try_each_node(f, n::AbstractGDSObj)
+    err = nothing
+    for c in children(n)
+        e = try_each_node(f, c)
+        err === nothing && (err = e)
+    end
+    try
+        f(n)
+    catch e
+        e isa InterruptException && rethrow()
+        err === nothing && (err = e)
+    end
+    return err
+end

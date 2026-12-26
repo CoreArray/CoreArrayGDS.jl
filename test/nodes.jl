@@ -672,6 +672,64 @@ end
     end
 end
 
+# Call `f` while writing to a file beyond `limit` bytes fails, as on a full disk
+function with_file_limit(f, limit)
+    RLIMIT_FSIZE, SIGXFSZ, SIG_IGN = 1, 25, Ptr{Cvoid}(1)       # on Linux and macOS
+    old = zeros(UInt64, 2)
+    set(v) = @test ccall(:setrlimit, Cint, (Cint, Ptr{UInt64}), RLIMIT_FSIZE, v) == 0
+    @test ccall(:getrlimit, Cint, (Cint, Ptr{UInt64}), RLIMIT_FSIZE, old) == 0
+    handler = ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), SIGXFSZ, SIG_IGN)
+    set(UInt64[limit, old[2]])
+    try
+        return f()
+    finally
+        set(old)
+        ccall(:signal, Ptr{Cvoid}, (Cint, Ptr{Cvoid}), SIGXFSZ, handler)
+    end
+end
+
+Sys.iswindows() || @testset "a full disk" begin
+    # most of these errors were ignored, and `getfile_gdsn` wrote a part of the file
+    with_gds() do fn
+        x = rand(UInt8, 300_000)
+        write(fn * ".in", x)
+        f = create_gds(fn)
+        add_gdsn(f, "small", 1:10)
+        n1 = add_gdsn(f, "n1", UInt8[]; compress="ZIP_RA:16K")
+        n2 = add_gdsn(f, "n2", UInt8[]; compress="ZIP_RA:16K")
+        append_gdsn(n1, x[1:20_000]); append_gdsn(n2, x[1:100])
+        with_file_limit(150_000) do
+            @test_throws SystemError add_gdsn(f, "x", x)
+            @test_throws SystemError addfile_gdsn(f, "file", fn * ".in")
+            @test_throws SystemError append_gdsn(n1, x)
+            @test_throws "incomplete" append_gdsn(n1, x[1:10])
+            @test ls_gdsn(f) == ["small", "n1", "n2"]
+            add_gdsn(f, "last", ["a", "b"])                 # there is some space left
+            @test_throws "incomplete" close_gds(f)          # "n1" cannot be completed
+        end
+        @test !(fn in showfile_gds())
+        reopen(fn) do f                                     # the other nodes are saved
+            @test ls_gdsn(f) == ["small", "n1", "n2", "last"]
+            @test read_gdsn(index_gdsn(f, "small")) == 1:10
+            @test isempty(read_gdsn(index_gdsn(f, "n1")))
+            @test read_gdsn(index_gdsn(f, "n2")) == x[1:100]
+            @test read_gdsn(index_gdsn(f, "last")) == ["a", "b"]
+        end
+
+        f = create_gds(fn)
+        addfile_gdsn(f, "file", fn * ".in"); add_gdsn(f, "small", 1:10)
+        close_gds(f)
+        good = read(fn)
+        with_file_limit(150_000) do
+            reopen(f -> (@test_throws CoreArrayError getfile_gdsn(index_gdsn(f, "file"), fn * ".out")), fn)
+            @test_throws Exception cleanup_gds(fn)
+        end
+        @test read(fn) == good && !isfile(fn * ".cleanup.tmp")
+        reopen(f -> getfile_gdsn(index_gdsn(f, "file"), fn * ".out"), fn)
+        @test read(fn * ".out") == x
+    end
+end
+
 @testset "damaged files" begin
     with_gds() do fn
         f = create_gds(fn)

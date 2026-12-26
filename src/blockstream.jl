@@ -188,10 +188,13 @@ end
 function close_blocks(bc::BlockCollection)
     empty!(bc.readers)
     if isopen(bc.io)
-        close(bc.io)
-        @lock _OPEN_FILES_LOCK begin
-            i = findfirst(==(bc.path), _OPEN_FILES)
-            i !== nothing && deleteat!(_OPEN_FILES, i)
+        try
+            close(bc.io)
+        finally
+            @lock _OPEN_FILES_LOCK begin
+                i = findfirst(==(bc.path), _OPEN_FILES)
+                i !== nothing && deleteat!(_OPEN_FILES, i)
+            end
         end
     end
     return nothing
@@ -202,6 +205,27 @@ Forget the reader of stream `id` and its decompressed block. This is done whenev
 the stream is written or deleted, so a later read never sees the old data.
 """
 drop_reader!(bc::BlockCollection, id::UInt32) = (delete!(bc.readers, id); nothing)
+
+# --- file positions and writing ---
+
+"""
+Go to the offset `pos` of the file. The data written before can still be in the buffer of
+`bc.io`: they are written to the file first, since `seek` would ignore an error, e.g. if
+the disk is full.
+"""
+function seek_file(bc::BlockCollection, pos::Integer)
+    bc.readonly || flush(bc.io)
+    seek(bc.io, pos)
+    return nothing
+end
+
+"""Write all `bytes`: `write` gives no error, but a smaller number, if it cannot."""
+function write_bytes(io::IO, bytes::AbstractVector{UInt8})
+    n = write(io, bytes)
+    n == length(bytes) || throw(GDSFileError(
+        "Only $n of $(length(bytes)) bytes could be written to the file, is the disk full?"))
+    return nothing
+end
 
 # --- reading streams ---
 
@@ -227,7 +251,7 @@ function stream_bytes_range(bc::BlockCollection, id::UInt32, off::Integer, len::
     0 <= len <= bc.streamsize || throw(StreamError("Stream $id: cannot read $len bytes"))
     out = Vector{UInt8}(undef, len)
     _each_segment(_stream(bc, id), Int64(off), Int64(len)) do pos, rng
-        seek(bc.io, pos)
+        seek_file(bc, pos)
         read!(bc.io, view(out, rng))
     end
     return out
@@ -257,7 +281,7 @@ end
 # --- block allocation ---
 
 function _write_block_header!(bc::BlockCollection, b::BlockInfo)
-    seek(bc.io, b.abs_start)
+    seek_file(bc, b.abs_start)
     write_gdspos(bc.io, b.total_span | (b.head ? POS_HEAD_BIT : 0))
     write_gdspos(bc.io, b.next_abs)
 end
@@ -265,7 +289,8 @@ end
 # Ensure the file is at least `n` bytes long.
 function _ensure_size!(bc::BlockCollection, n::Int64)
     if n > bc.streamsize
-        seek(bc.io, n - 1); write(bc.io, 0x00)
+        seek_file(bc, n - 1); write(bc.io, 0x00)
+        flush(bc.io)                             # the size is not changed if this fails
         bc.streamsize = n
     end
 end
@@ -296,8 +321,8 @@ function _grow_stream!(bc::BlockCollection, s::BlockStream, newcap::Int64)
     while (extra = newcap - _capacity(s)) > 0
         last = s.blocks[end]
         if last.abs_start + last.total_span == bc.streamsize
+            _ensure_size!(bc, last.abs_start + last.total_span + extra)
             last.total_span += extra
-            _ensure_size!(bc, last.abs_start + last.total_span)
         else
             nb = _need_block!(bc, extra, false)
             last.next_abs = nb.abs_start
@@ -314,16 +339,17 @@ function _stream_write_at!(bc::BlockCollection, s::BlockStream, off::Int64,
                            bytes::AbstractVector{UInt8})
     drop_reader!(bc, s.id)
     _each_segment(s, off, Int64(length(bytes))) do pos, rng
-        seek(bc.io, pos)
-        write(bc.io, view(bytes, rng))
+        seek_file(bc, pos)
+        write_bytes(bc.io, view(bytes, rng))
     end
 end
 
 # Update the logical size, also in the head block ([id:4][logicalsize:6]).
 function _set_logical_size!(bc::BlockCollection, s::BlockStream, n::Int64)
     s.logical_size = n
-    seek(bc.io, _data_start(s.blocks[1]) - GDS_POS_SIZE)
+    seek_file(bc, _data_start(s.blocks[1]) - GDS_POS_SIZE)
     write_gdspos(bc.io, n)
+    flush(bc.io)                                 # an error is given now, not by the next change
 end
 
 """Reserve the id of a new stream; `write_stream!` allocates its blocks."""
@@ -340,7 +366,7 @@ function write_stream!(bc::BlockCollection, id::UInt32, bytes::AbstractVector{UI
     s = get(bc.streams, id, nothing)
     if s === nothing
         hb = _need_block!(bc, n, true)
-        seek(bc.io, _data_start(hb) - GDS_HEAD_SIZE)
+        seek_file(bc, _data_start(hb) - GDS_HEAD_SIZE)
         write_blockid(bc.io, id)
         s = bc.streams[id] = BlockStream(id, 0, BlockInfo[hb])
     end
@@ -406,8 +432,9 @@ function write_packed(bc::BlockCollection, out::IO)
         write_gdspos(out, 0)                     # next pointer (single block)
         write_blockid(out, id)
         write_gdspos(out, n)
+        flush(out)
         for off in Int64(0):chunk:n-1
-            write(out, stream_bytes_range(bc, id, off, min(chunk, n - off)))
+            write_bytes(out, stream_bytes_range(bc, id, off, min(chunk, n - off)))
         end
     end
     return nothing

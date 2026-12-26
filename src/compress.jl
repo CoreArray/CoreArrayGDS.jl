@@ -434,6 +434,7 @@ mutable struct RA_Write{T<:PIPE_RA}
     buf::Vector{UInt8}             # raw bytes not given to the encoder yet
     index::Vector{Tuple{Int,Int}}  # (cmplen, rawlen) of the blocks written
     raw_size::Int64                # raw bytes appended, including the pending ones
+    failed::Bool                   # an error has left the data incomplete
 end
 
 """Reset stream `id` to the header of an empty random-access stream."""
@@ -441,7 +442,7 @@ function RA_Write(bc::BlockCollection, id::UInt32, pipe::PIPE_RA)
     pipe = with_defaults(pipe)
     hdr, count_off, size_off = _ra_header(pipe)
     write_stream!(bc, id, hdr)
-    return RA_Write(bc, id, pipe, new_encoder(pipe), count_off, size_off, UInt8[], Tuple{Int,Int}[], 0)
+    return RA_Write(bc, id, pipe, new_encoder(pipe), count_off, size_off, UInt8[], Tuple{Int,Int}[], 0, false)
 end
 
 function _write_ra_block!(w::RA_Write, block::Vector{UInt8}, raw_size::Int)
@@ -450,8 +451,19 @@ function _write_ra_block!(w::RA_Write, block::Vector{UInt8}, raw_size::Int)
     return nothing
 end
 
+# Call `f` to write data. After an error, e.g. of a full disk, it is not known which data
+# were written: nothing can be added then, and the node stays empty.
+function _write_or_fail(f, w::RA_Write)
+    w.failed && throw(GDSArrayError("The data are incomplete because of an earlier error in writing"))
+    w.failed = true
+    r = f()
+    w.failed = false
+    return r
+end
+
 """Append raw bytes; they are compressed at once, and written block by block."""
-function ra_write!(w::RA_Write, raw::Vector{UInt8})
+ra_write!(w::RA_Write, raw::Vector{UInt8}) = _write_or_fail(() -> _ra_write!(w, raw), w)
+function _ra_write!(w::RA_Write, raw::Vector{UInt8})
     data = isempty(w.buf) ? raw : vcat(w.buf, raw)
     n = length(data) ÷ ENCODER_CHUNK * ENCODER_CHUNK
     encode_blocks!((b, len) -> _write_ra_block!(w, b, len), w.encoder, data, 1, n)
@@ -461,7 +473,8 @@ function ra_write!(w::RA_Write, raw::Vector{UInt8})
 end
 
 """Write the last block and the block index, complete the header, return the pipe."""
-function ra_close!(w::RA_Write{T}) where {T}
+ra_close!(w::RA_Write) = _write_or_fail(() -> _ra_close!(w), w)
+function _ra_close!(w::RA_Write{T}) where {T}
     emit(block, len) = _write_ra_block!(w, block, len)
     encode_blocks!(emit, w.encoder, w.buf)
     finish_blocks!(emit, w.encoder)

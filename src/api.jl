@@ -71,13 +71,19 @@ end
     close_gds(file)
 
 Close a GDS file. Pending changes are written, and nodes still in write mode (see
-[`append_gdsn`](@ref)) are completed. Closing a file twice is not an error.
+[`append_gdsn`](@ref)) are completed. If a node cannot be saved, e.g. because the disk is
+full, the others are still saved, and the error is given after the file is closed. Closing
+a file twice is not an error.
 """
 function close_gds(f::GDSFile)
     isopen(f.blocks.io) || return nothing
     try
-        f.readonly || close_writers!(f.root)
-        sync_gds(f)
+        if !f.readonly
+            err1 = try_each_node(readmode_gdsn, f.root)
+            err2 = try_each_node(n -> n.changed && save!(n), f.root)
+            err1 === nothing || throw(err1)
+            err2 === nothing || throw(err2)
+        end
     finally
         drop_index!(f.root)
         close_blocks(f.blocks)
