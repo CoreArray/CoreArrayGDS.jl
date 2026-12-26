@@ -55,7 +55,21 @@ function load_node(u::GDSUnknown)
         u.message = "the node has no stream in the file"
         return u
     end
-    bytes = stream_bytes(u.blocks, u.ns_id)     # failing to read the file is still an error
+    folder = u.parent
+    while folder !== nothing                    # otherwise the folders have no end
+        if folder.ns_id == u.ns_id
+            u.message = "it is a folder containing itself"
+            return u
+        end
+        folder = folder.parent
+    end
+    bytes = try
+        stream_bytes(u.blocks, u.ns_id)
+    catch e
+        e isa StreamError || rethrow()          # failing to read the file is still an error
+        u.message = "damaged metadata, " * sprint(showerror, e)
+        return u
+    end
     n = try
         _load_node(u, bytes)
     catch e

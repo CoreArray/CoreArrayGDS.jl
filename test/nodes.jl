@@ -733,6 +733,27 @@ end
     end
 end
 
+@testset "a folder containing itself" begin
+    # opening such a file ended with a stack overflow
+    with_gds() do fn
+        for in_root in (true, false)
+            f = create_gds(fn)
+            add_gdsn(f, "x", [1, 2])
+            d = addfolder_gdsn(f, "d"); add_gdsn(d, "y", [3])
+            e = addfolder_gdsn(d, "e")
+            CoreArrayGDS.delete_stream!(f.blocks, e.ns_id)
+            e.ns_id = in_root ? root_gdsn(f).ns_id : d.ns_id
+            e.changed = false
+            close_gds(f)
+            reopen(fn, false) do f
+                e = index_gdsn(f, "d/e")
+                @test e isa GDSUnknown && objdesp_gdsn(e).message == "it is a folder containing itself"
+                @test read_gdsn(index_gdsn(f, "x")) == [1, 2] && read_gdsn(index_gdsn(f, "d/y")) == [3]
+            end
+        end
+    end
+end
+
 @testset "damaged sizes do not need a huge amount of memory" begin
     with_gds() do fn
         f = create_gds(fn)
@@ -752,6 +773,19 @@ end
             for g in (() -> read_gdsn(m), () -> read_gdsn(m, [1], [5]))
                 @test (@allocated @test_throws "Invalid number of compression blocks" g()) < 2^26
             end
+        end
+
+        # the metadata of a node: the file could not be opened
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", [1, 2]); add_gdsn(f, "y", [3])
+        close_gds(f)
+        f = open_gds(fn)
+        size_at = CoreArrayGDS._data_start(f.blocks.streams[n.ns_id].blocks[1]) - 6
+        close_gds(f)
+        open(io -> (seek(io, size_at); CoreArrayGDS.write_gdspos(io, Int64(1) << 46)), fn, "r+")
+        reopen(fn) do f
+            @test startswith(objdesp_gdsn(index_gdsn(f, "x")).message, "damaged metadata")
+            @test read_gdsn(index_gdsn(f, "y")) == [3]
         end
     end
 end
