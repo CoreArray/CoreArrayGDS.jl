@@ -150,7 +150,7 @@ decompress(p::PipeUnknown, ::Vector{UInt8}) =
     throw(RecodeStreamError("Unsupported compression coder '$(p.coder)'"))
 
 function decompress(p::PIPE_RA, raw::Vector{UInt8})
-    r = ra_open((off, len) -> raw[off+1:off+len], typeof(p))
+    r = ra_open((off, len) -> raw[off+1:off+len], typeof(p), length(raw))
     out = Vector{UInt8}(undef, r.rawstart[end])
     for k in 1:length(r.cmplen)
         block = _decode_block(r, k)
@@ -243,12 +243,12 @@ mutable struct RA_Read{T<:PIPE_RA}
 end
 
 """
-    ra_open(cread, T) -> RA_Read
+    ra_open(cread, T, size) -> RA_Read
 
-Open a stream written by the pipe type `T` for ranged reads, parsing its block
-index. `cread(off, len)` returns `len` compressed bytes at stream offset `off`.
+Open a stream of `size` bytes written by the pipe type `T` for ranged reads, parsing its
+block index. `cread(off, len)` returns `len` compressed bytes at stream offset `off`.
 """
-function ra_open(cread, ::Type{T}) where {T<:PIPE_RA}
+function ra_open(cread, ::Type{T}, size::Integer) where {T<:PIPE_RA}
     magic = _ra_magic(T)
     haslevel = T === PipeLZ4RA
     n0 = length(magic) + haslevel + 1 + 1 + 4          # up to and including blocknum
@@ -259,15 +259,17 @@ function ra_open(cread, ::Type{T}) where {T<:PIPE_RA}
     version = read_u8(io)
     read_i8(io)                                        # block-size category
     nblock = Int(read_i32(io))
-    nblock < 0 && throw(RecodeStreamError("Invalid number of blocks $nblock"))
+    # each block takes some space: a damaged number is not used to allocate a huge memory
+    0 <= nblock <= (size - n0) ÷ SIZE_RA_BLOCK_HEADER ||
+        throw(RecodeStreamError("Invalid number of compression blocks ($nblock)"))
 
     cmpstart = Vector{Int64}(undef, nblock)
     cmplen = Vector{Int}(undef, nblock)
     rawstart = zeros(Int64, nblock + 1)
     if version == RA_VERSION_11
-        size = read_gdspos(IOBuffer(cread(Int64(n0), Int64(GDS_POS_SIZE))))
+        len = read_gdspos(IOBuffer(cread(Int64(n0), Int64(GDS_POS_SIZE))))
         pos = Int64(n0 + GDS_POS_SIZE)
-        idx = IOBuffer(cread(pos + size, Int64(nblock * SIZE_RA_BLOCK_HEADER)))
+        idx = IOBuffer(cread(pos + len, Int64(nblock * SIZE_RA_BLOCK_HEADER)))
         for k in 1:nblock
             cmplen[k], rawlen = _read_ra_block_header(idx)
             cmpstart[k] = pos
@@ -305,7 +307,7 @@ changed, the node is unloaded or the file is closed.
 """
 ra_reader(bc::BlockCollection, id::UInt32, ::Type{T}) where {T<:PIPE_RA} =
     get!(bc.readers, id) do
-        ra_open((off, len) -> stream_bytes_range(bc, id, off, len), T)
+        ra_open((off, len) -> stream_bytes_range(bc, id, off, len), T, stream_size(bc, id))
     end
 
 """

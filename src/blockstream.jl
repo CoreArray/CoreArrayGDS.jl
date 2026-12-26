@@ -200,6 +200,8 @@ stream_bytes(bc::BlockCollection, id::UInt32) =
 """Read `len` bytes of stream `id` starting at logical offset `off` (0-based),
 reading only the bytes needed (memory-bounded)."""
 function stream_bytes_range(bc::BlockCollection, id::UInt32, off::Integer, len::Integer)
+    # before allocating memory: the size of the stream can be damaged
+    0 <= len <= bc.streamsize || throw(StreamError("Stream $id: cannot read $len bytes"))
     out = Vector{UInt8}(undef, len)
     _each_segment(_stream(bc, id), Int64(off), Int64(len)) do pos, rng
         seek(bc.io, pos)

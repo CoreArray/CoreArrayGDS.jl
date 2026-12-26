@@ -453,8 +453,8 @@ end
             for n in nodes
                 T = typeof(n.pipe)
                 raw = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
-                blocks = CoreArrayGDS.ra_open((off, len) -> raw[off+1:off+len], T)
-                f.blocks.readers[n.data_id] = CoreArrayGDS.ra_open(T) do off, len
+                blocks = CoreArrayGDS.ra_open((off, len) -> raw[off+1:off+len], T, length(raw))
+                f.blocks.readers[n.data_id] = CoreArrayGDS.ra_open(T, length(raw)) do off, len
                     k = findfirst(==(off), blocks.cmpstart)
                     k === nothing || push!(count[n], k)
                     raw[off+1:off+len]
@@ -575,7 +575,7 @@ end
         CoreArrayGDS.write_u16(io, length(block) + 7); write(io, 0x00, htol(UInt32(length(r))), block)
     end
     bytes = take!(io)
-    r = CoreArrayGDS.ra_open((off, len) -> bytes[off+1:off+len], CoreArrayGDS.PipeZRA)
+    r = CoreArrayGDS.ra_open((off, len) -> bytes[off+1:off+len], CoreArrayGDS.PipeZRA, length(bytes))
     @test CoreArrayGDS.ra_read_range!(r, 350, 500) == raw[351:850]
     @test CoreArrayGDS.decompress(CoreArrayGDS.PipeZRA(1000, length(bytes), 2, 4), bytes) == raw
 end
@@ -669,6 +669,29 @@ end
         end
         cleanup_gds(fn)
         @test filesize(fn) < 1000
+    end
+end
+
+@testset "damaged sizes do not need a huge amount of memory" begin
+    with_gds() do fn
+        f = create_gds(fn)
+        n = add_gdsn(f, "x", Int32.(1:100)); m = add_gdsn(f, "z", Int32.(1:100_000); compress="ZIP_RA")
+        size_at = CoreArrayGDS._data_start(f.blocks.streams[n.data_id].blocks[1]) - 6
+        count_at = CoreArrayGDS._data_start(f.blocks.streams[m.data_id].blocks[1]) + 6
+        close_gds(f)
+        open(fn, "r+") do io
+            seek(io, size_at); CoreArrayGDS.write_gdspos(io, Int64(1) << 46)
+            seek(io, count_at); write(io, htol(Int32(0x7ffffff0)))          # number of blocks
+        end
+        reopen(fn) do f
+            n, m = index_gdsn(f, "x"), index_gdsn(f, "z")
+            @test_throws CoreArrayGDS.StreamError read_gdsn(n)
+            @test_throws CoreArrayGDS.StreamError digest_gdsn(n)
+            @test read_gdsn(n, [11], [5]) == 11:15
+            for g in (() -> read_gdsn(m), () -> read_gdsn(m, [1], [5]))
+                @test (@allocated @test_throws "Invalid number of compression blocks" g()) < 2^26
+            end
+        end
     end
 end
 
@@ -847,8 +870,8 @@ end
 
 # (size after compression, size before) of the blocks of a node with `_RA` compression
 function ra_blocks(n)
-    r = CoreArrayGDS.ra_open((off, len) -> CoreArrayGDS.stream_bytes(n.blocks, n.data_id)[off+1:off+len],
-                             typeof(n.pipe))
+    raw = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
+    r = CoreArrayGDS.ra_open((off, len) -> raw[off+1:off+len], typeof(n.pipe), length(raw))
     return collect(zip(r.cmplen, diff(r.rawstart)))
 end
 

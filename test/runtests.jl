@@ -510,7 +510,7 @@ end
             n = index_gdsn(f, "zip")
             raw = CoreArrayGDS.stream_bytes(n.blocks, n.data_id)
             cnt = Ref(0)
-            r = CoreArrayGDS.ra_open((off, len) -> (cnt[] += 1; raw[Int(off)+1:Int(off)+Int(len)]), CoreArrayGDS.PipeZRA)
+            r = CoreArrayGDS.ra_open((off, len) -> (cnt[] += 1; raw[Int(off)+1:Int(off)+Int(len)]), CoreArrayGDS.PipeZRA, length(raw))
             cnt[] = 0
             for c in 1:5                                  # 5 adjacent columns, one block
                 CoreArrayGDS.ra_read_range!(r, Int64((c-1)*300*4), Int64(300*4))
