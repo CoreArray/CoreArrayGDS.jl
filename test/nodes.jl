@@ -975,6 +975,40 @@ end
     end
 end
 
+# Change the bytes of a stream by `f!`, before the compression `pipe`
+function damage_stream!(f!, n, id, pipe=nothing)
+    raw = CoreArrayGDS.decompress(pipe, CoreArrayGDS.stream_bytes(n.blocks, id))
+    f!(raw)
+    bytes, pipe = CoreArrayGDS.compress_data(pipe, raw)
+    CoreArrayGDS.write_stream!(n.blocks, id, bytes)
+    return pipe
+end
+
+@testset "damaged tables for random access" begin
+    N = 300_000
+    x = [k % 3 == 0 ? k : 0 for k in 1:N]
+    r = [k % 5 == 0 ? k % 100 : k % 7 for k in 1:N]
+    with_gds() do fn
+        # the element is too large or 0, or the position is too large, in entry 1 or 2
+        for (at, v) in ((8:8, 0x7f), (1:8, 0x00), (14:14, 0xff)), k in 0:1
+            f = create_gds(fn)
+            for (name, v) in ("sp.int32" => x, "rle.int32" => r), c in ("", "ZIP_RA")
+                add_gdsn(f, name * c, v; storage=name, compress=c)
+            end
+            for n in CoreArrayGDS.children(root_gdsn(f))
+                damage_stream!(raw -> (raw[at.+14*k] .= v), n, n.index_id)
+            end
+            close_gds(f)
+            reopen(fn) do f
+                for n in CoreArrayGDS.children(root_gdsn(f)), start in (1, 100_000, 199_990, 299_990)
+                    y = startswith(name_gdsn(n), "sp") ? x : r
+                    @test read_gdsn(n, [start], [10]) == y[start:start+9]
+                end
+            end
+        end
+    end
+end
+
 @testset "data that end too early" begin
     # missing NUL-terminated strings were read as "", and missing sparse elements as 0
     data = ["sp.int32" => [0, 0, 5, 0, 7, 0, 0], "cstring" => ["a", "bc", "d"], "cstring16" => ["a", "bc"],

@@ -253,7 +253,7 @@ end
 function stream_index!(n::AbstractGDSArray)
     if n.index === nothing
         bytes = has_stream(n.blocks, n.index_id) ? stream_bytes(n.blocks, n.index_id) : UInt8[]
-        n.index = StreamIndex(DataWindow(raw_reader(n), raw_size(n)), load_index(n, bytes)...)
+        n.index = StreamIndex(DataWindow(raw_reader(n), raw_size(n)), load_index(n, bytes, raw_size(n))...)
     end
     return n.index::StreamIndex
 end

@@ -300,16 +300,16 @@ end
 const INDEX_STRIDE = 65536
 
 """
-    load_index(n, bytes) -> (elements, positions)
+    load_index(n, bytes, size) -> (elements, positions)
 
-Decode the INDEX stream of a node: the elements (from 0) with a checkpoint, and the
-offset of each one in the data.
+Decode the INDEX stream of a node with `size` bytes of data: the elements (from 0) with
+a checkpoint, and the offset of each one in the data.
 """
 function load_index end
 
 # strings and variable-length integers: the offset of each INDEX_STRIDE-th element
 # (CdVarLenIndex in dStruct.cpp)
-function load_index(::Union{ANY_VLINT,ANY_VLSTR}, bytes::Vector{UInt8})
+function load_index(::Union{ANY_VLINT,ANY_VLSTR}, bytes::Vector{UInt8}, ::Integer)
     io = IOBuffer(bytes)
     pos = Int64[read_gdspos(io) for _ in 1:length(bytes) ÷ GDS_POS_SIZE]
     elem = Int64.(eachindex(pos)) .* INDEX_STRIDE
@@ -320,14 +320,18 @@ function load_index(::Union{ANY_VLINT,ANY_VLSTR}, bytes::Vector{UInt8})
 end
 
 # sparse and run-length encoded arrays: 14-byte entries, the element and its offset
-function load_index(::Union{GDSSpArray,GDSRLEArray}, bytes::Vector{UInt8})
-    count = length(bytes) ÷ 14
-    elem = Vector{Int64}(undef, count)
-    pos = Vector{Int64}(undef, count)
+function load_index(n::Union{GDSSpArray,GDSRLEArray}, bytes::Vector{UInt8}, size::Integer)
+    elem, pos = Int64[], Int64[]
+    total = prod(n.dim)
     io = IOBuffer(bytes)
-    for k in 1:count
-        elem[k] = read_i64(io)
-        pos[k] = read_gdspos(io)
+    last_e = last_p = Int64(0)
+    for _ in 1:length(bytes) ÷ 14
+        e, p = read_i64(io), read_gdspos(io)
+        # both are in increasing order; if not, the table is damaged from here on
+        last_e < e <= total && last_p < p <= size || break
+        push!(elem, e)
+        push!(pos, p)
+        last_e, last_p = e, p
     end
     return elem, pos
 end
