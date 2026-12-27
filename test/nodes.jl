@@ -697,19 +697,23 @@ Sys.iswindows() || @testset "a full disk" begin
         add_gdsn(f, "small", 1:10)
         n1 = add_gdsn(f, "n1", UInt8[]; compress="ZIP_RA:16K")
         n2 = add_gdsn(f, "n2", UInt8[]; compress="ZIP_RA:16K")
+        n3 = add_gdsn(f, "n3", UInt8[]; compress="ZIP_RA:16K")
+        append_gdsn(n3, x[1:20_000]); sync_gds(f)
         append_gdsn(n1, x[1:20_000]); append_gdsn(n2, x[1:100])
         with_file_limit(150_000) do
             @test_throws SystemError add_gdsn(f, "x", x)
             @test_throws SystemError addfile_gdsn(f, "file", fn * ".in")
+            @test_throws SystemError append_gdsn(n3, x)
             @test_throws SystemError append_gdsn(n1, x)
             @test_throws "incomplete" append_gdsn(n1, x[1:10])
-            @test ls_gdsn(f) == ["small", "n1", "n2"]
+            @test ls_gdsn(f) == ["small", "n1", "n2", "n3"]
             add_gdsn(f, "last", ["a", "b"])                 # there is some space left
             @test_throws "incomplete" close_gds(f)          # "n1" cannot be completed
         end
         @test !(fn in showfile_gds())
         reopen(fn) do f                                     # the other nodes are saved
-            @test ls_gdsn(f) == ["small", "n1", "n2", "last"]
+            @test ls_gdsn(f) == ["small", "n1", "n2", "n3", "last"]
+            @test read_gdsn(index_gdsn(f, "n3")) == x[1:20_000]     # saved by `sync_gds`
             @test read_gdsn(index_gdsn(f, "small")) == 1:10
             @test isempty(read_gdsn(index_gdsn(f, "n1")))
             @test read_gdsn(index_gdsn(f, "n2")) == x[1:100]
@@ -727,6 +731,59 @@ Sys.iswindows() || @testset "a full disk" begin
         @test read(fn) == good && !isfile(fn * ".cleanup.tmp")
         reopen(f -> getfile_gdsn(index_gdsn(f, "file"), fn * ".out"), fn)
         @test read(fn * ".out") == x
+    end
+end
+
+@testset "sync_gds saves compressed data that are being written" begin
+    # a copy of the file is what is left if Julia stops then
+    with_gds() do fn
+        function saved()
+            copy = fn * ".copy"
+            write(copy, read(fn))
+            return reopen(f -> Dict(name => read_gdsn(index_gdsn(f, name)) for name in ls_gdsn(f)), copy)
+        end
+        for compress in ("ZIP_RA:16K", "LZ4_RA:16K", "LZ4_RA.min:16K", "LZMA_RA:32K"), new in (true, false)
+            f = create_gds(fn)
+            x = Dict("i" => Int32[], "m" => zeros(3, 0), "e" => Int32[])
+            for (name, v) in x
+                add_gdsn(f, name, v; compress)
+            end
+            new || (close_gds(f); f = open_gds(fn, false))
+            function add(n)
+                v = Dict("i" => rand(Int32, n), "m" => randn(3, n))
+                for name in ("i", "m")
+                    append_gdsn(index_gdsn(f, name), v[name])
+                    x[name] = cat(x[name], v[name]; dims=ndims(v[name]))
+                end
+            end
+            add(2000)
+            sync_gds(f)
+            y = copy(x)
+            @test saved() == y
+            for n in (1, 100, 20_000, 50_000)               # does not change what is saved
+                add(n)
+                @test saved() == y
+            end
+            put_attr_gdsn(index_gdsn(f, "i"), "a", 1)
+            @test saved() == y
+            sync_gds(f); sync_gds(f)
+            @test saved() == x
+            for _ in 1:20
+                add(3); sync_gds(f)
+            end
+            @test saved() == x
+            @test_throws "write mode" read_gdsn(index_gdsn(f, "i"))
+            add(10)
+            close_gds(f)
+            @test saved() == x
+            f = open_gds(fn)
+            n = index_gdsn(f, "m")
+            @test read_gdsn(n, [2, 1000], [1, 50_000]) == x["m"][2:2, 1000:50_999]
+            @test (n.pipe.raw_size, n.pipe.cmp_size) == (8 * length(x["m"]), objdesp_gdsn(n).size)
+            close_gds(f)
+            cleanup_gds(fn)
+            @test saved() == x
+        end
     end
 end
 

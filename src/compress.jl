@@ -435,6 +435,11 @@ mutable struct RA_Write{T<:PIPE_RA}
     index::Vector{Tuple{Int,Int}}  # (cmplen, rawlen) of the blocks written
     raw_size::Int64                # raw bytes appended, including the pending ones
     failed::Bool                   # an error has left the data incomplete
+    pos::Int64                     # offset of the next block in the stream
+    # the index written by `ra_sync!`, to which the header refers
+    saved_pos::Int64
+    saved_count::Int               # number of blocks in it
+    saved_raw::Int64               # raw bytes in these blocks, -1 if there is no index
 end
 
 """Reset stream `id` to the header of an empty random-access stream."""
@@ -442,17 +447,52 @@ function RA_Write(bc::BlockCollection, id::UInt32, pipe::PIPE_RA)
     pipe = with_defaults(pipe)
     hdr, count_off, size_off = _ra_header(pipe)
     write_stream!(bc, id, hdr)
-    return RA_Write(bc, id, pipe, new_encoder(pipe), count_off, size_off, UInt8[], Tuple{Int,Int}[], 0, false)
+    return RA_Write(bc, id, pipe, new_encoder(pipe), count_off, size_off, UInt8[], Tuple{Int,Int}[],
+                    0, false, length(hdr), 0, 0, -1)
 end
 
 function _write_ra_block!(w::RA_Write, block::Vector{UInt8}, raw_size::Int)
-    append_stream!(w.blocks, w.id, block)
+    _keep_index!(w, length(block))
+    patch_stream!(w.blocks, w.id, w.pos, block)
+    w.pos += length(block)
     push!(w.index, (length(block), raw_size))
     return nothing
 end
 
+# Write the index of the first `count` blocks at the offset `pos`. The header refers to it
+# only after it is complete.
+function _write_index!(w::RA_Write, pos::Int64, count::Int)
+    patch_stream!(w.blocks, w.id, pos, _ra_index(w.index[1:count]))
+    io = IOBuffer()
+    write_i32(io, count)
+    write_gdspos(io, pos - w.size_off - GDS_POS_SIZE)
+    patch_stream!(w.blocks, w.id, w.count_off, take!(io))
+    return nothing
+end
+
+# The index saved by `ra_sync!` is in use until there is another one. If the next `size`
+# bytes of data would overwrite it, it is moved first, with some room for more data.
+function _keep_index!(w::RA_Write, size::Int)
+    len = w.saved_count * SIZE_RA_BLOCK_HEADER
+    len > 0 && w.pos + size > w.saved_pos || return nothing
+    room = clamp(w.pos, 4096, 1 << 18)
+    pos = max(w.pos + size + room + 16 * len, w.saved_pos + len)
+    _write_index!(w, pos, w.saved_count)
+    w.saved_pos = pos
+    return nothing
+end
+
+# Compress and write all data appended so far; this completes the last block.
+function _finish_blocks!(w::RA_Write)
+    emit(block, len) = _write_ra_block!(w, block, len)
+    encode_blocks!(emit, w.encoder, w.buf)
+    finish_blocks!(emit, w.encoder)
+    w.buf = UInt8[]
+    return nothing
+end
+
 # Call `f` to write data. After an error, e.g. of a full disk, it is not known which data
-# were written: nothing can be added then, and the node stays empty.
+# were written: nothing can be added then, and the node has the data of the last `ra_sync!`.
 function _write_or_fail(f, w::RA_Write)
     w.failed && throw(GDSArrayError("The data are incomplete because of an earlier error in writing"))
     w.failed = true
@@ -472,18 +512,39 @@ function _ra_write!(w::RA_Write, raw::Vector{UInt8})
     return nothing
 end
 
+"""
+Make the data appended so far readable from the stream, even if `ra_close!` is never
+called; more data can be appended afterwards (C++ `SyncData`). Returns the pipe, or
+`nothing` if there are no new data.
+"""
+function ra_sync!(w::RA_Write{T}) where {T}
+    _write_or_fail(w) do
+        w.raw_size == w.saved_raw && return nothing
+        _finish_blocks!(w)
+        pos, count = w.pos, length(w.index)
+        # the index saved last time is in use until the new one is complete
+        stop = w.saved_pos + w.saved_count * SIZE_RA_BLOCK_HEADER
+        if pos < stop && w.saved_pos < pos + count * SIZE_RA_BLOCK_HEADER
+            pos = stop
+        end
+        _write_index!(w, pos, count)
+        w.saved_pos, w.saved_count, w.saved_raw = pos, count, w.raw_size
+        return T(w.raw_size, w.pos, w.pipe.level, w.pipe.block_size)
+    end
+end
+
 """Write the last block and the block index, complete the header, return the pipe."""
-ra_close!(w::RA_Write) = _write_or_fail(() -> _ra_close!(w), w)
-function _ra_close!(w::RA_Write{T}) where {T}
-    emit(block, len) = _write_ra_block!(w, block, len)
-    encode_blocks!(emit, w.encoder, w.buf)
-    finish_blocks!(emit, w.encoder)
-    finalize(w.encoder)
-    w.buf = UInt8[]
-    append_stream!(w.blocks, w.id, _ra_index(w.index))
-    io = IOBuffer(); write_i32(io, length(w.index))
-    patch_stream!(w.blocks, w.id, w.count_off, take!(io))
-    io = IOBuffer(); write_gdspos(io, sum(first, w.index; init=0))
-    patch_stream!(w.blocks, w.id, w.size_off, take!(io))
-    return T(w.raw_size, stream_size(w.blocks, w.id), w.pipe.level, w.pipe.block_size)
+function ra_close!(w::RA_Write{T}) where {T}
+    _write_or_fail(w) do
+        _finish_blocks!(w)
+        finalize(w.encoder)
+        count = length(w.index)
+        len = count * SIZE_RA_BLOCK_HEADER
+        if w.saved_raw < 0 || w.saved_pos != w.pos || w.saved_count != count
+            _keep_index!(w, len)
+            _write_index!(w, w.pos, count)
+        end
+        truncate_stream!(w.blocks, w.id, w.pos + len)       # nothing is stored after the index
+        return T(w.raw_size, w.pos + len, w.pipe.level, w.pipe.block_size)
+    end
 end

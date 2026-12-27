@@ -58,14 +58,25 @@ end
 """
     sync_gds(file)
 
-Write pending changes to disk without closing the file. A node in write mode (see
-[`append_gdsn`](@ref)) is not completed: it is an empty node in the file until
-[`readmode_gdsn`](@ref) or [`close_gds`](@ref) is called.
+Write pending changes to disk without closing the file. The data of a node in write mode
+(see [`append_gdsn`](@ref)) are saved as well, and more data can be appended to it: if
+Julia stops unexpectedly later, the node has the data appended before the last call of
+`sync_gds`. The file may have to be opened with `allow_error=true` in such a case. Calling
+it often makes the compressed data larger, as they are not compressed together.
 """
 function sync_gds(f::GDSFile)
-    f.readonly && return nothing
-    save_changed!(f.root)
+    f.readonly || _save_all!(f, sync_writer!)
+    return nothing
+end
+
+# Call `f!` for each node, which writes the data of a node in write mode, and then save the
+# metadata. The first error is given after all nodes have been tried.
+function _save_all!(f::GDSFile, f!)
+    err1 = try_each_node(f!, f.root)
+    err2 = try_each_node(n -> n.changed && save!(n), f.root)
     flush(f.blocks.io)
+    err1 === nothing || throw(err1)
+    err2 === nothing || throw(err2)
     return nothing
 end
 
@@ -80,12 +91,7 @@ a file twice is not an error.
 function close_gds(f::GDSFile)
     isopen(f.blocks.io) || return nothing
     try
-        if !f.readonly
-            err1 = try_each_node(readmode_gdsn, f.root)
-            err2 = try_each_node(n -> n.changed && save!(n), f.root)
-            err1 === nothing || throw(err1)
-            err2 === nothing || throw(err2)
-        end
+        f.readonly || _save_all!(f, readmode_gdsn)
     finally
         drop_index!(f.root)
         close_blocks(f.blocks)

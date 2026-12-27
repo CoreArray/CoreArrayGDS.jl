@@ -405,20 +405,30 @@ function new_stream!(bc::BlockCollection, bytes::AbstractVector{UInt8})
     return id
 end
 
-"""Append `bytes` to the end of stream `id` (growing it); returns the new size."""
-function append_stream!(bc::BlockCollection, id::UInt32, bytes::AbstractVector{UInt8})
+"""Write `bytes` at logical offset `off` of stream `id`, which grows if needed."""
+function patch_stream!(bc::BlockCollection, id::UInt32, off::Integer, bytes::AbstractVector{UInt8})
     s = _stream(bc, id)
-    old = s.logical_size
-    newlen = Int64(old + length(bytes))
-    _grow_stream!(bc, s, newlen)
-    _stream_write_at!(bc, s, old, bytes)
-    _set_logical_size!(bc, s, newlen)
-    return newlen
+    stop = Int64(off + length(bytes))
+    stop > s.logical_size && _grow_stream!(bc, s, stop)
+    _stream_write_at!(bc, s, Int64(off), bytes)
+    stop > s.logical_size && _set_logical_size!(bc, s, stop)
+    return nothing
 end
 
-"""Overwrite `bytes` at logical offset `off` of stream `id` (within its current size)."""
-patch_stream!(bc::BlockCollection, id::UInt32, off::Integer, bytes::AbstractVector{UInt8}) =
-    _stream_write_at!(bc, _stream(bc, id), Int64(off), bytes)
+"""Reduce the size of stream `id` to `n` bytes; the blocks after them become unused."""
+function truncate_stream!(bc::BlockCollection, id::UInt32, n::Int64)
+    s = _stream(bc, id)
+    n < s.logical_size || return nothing
+    drop_reader!(bc, id)
+    _set_logical_size!(bc, s, n)
+    while length(s.blocks) > 1 && _capacity(s) - _capacity(s.blocks[end]) >= n
+        b = pop!(s.blocks)
+        s.blocks[end].next_abs = 0
+        _write_block_header!(bc, s.blocks[end])
+        push!(bc.unused, b)
+    end
+    return nothing
+end
 
 """
 Free a stream: its blocks become unused (non-head, unchained). Nothing is done if it is

@@ -242,6 +242,9 @@ readmode_gdsn(n)                    # flush + finalize the compressed blocks
 close_gds(f)
 ```
 
+If this takes long, `sync_gds(f)` can be called from time to time: the data appended so
+far can then be read from the file even if Julia stops before it is closed.
+
 
 ## Defragmenting
 

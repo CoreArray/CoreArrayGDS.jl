@@ -333,13 +333,6 @@ function set_changed!(n::AbstractGDSObj)
     return nothing
 end
 
-"""Save all changed nodes in the tree below and including `n`, children first."""
-function save_changed!(n::AbstractGDSObj)
-    foreach(save_changed!, children(n))
-    n.changed && save!(n)
-    return nothing
-end
-
 """
 Call `f(node)` for each node in the tree below and including `n`, children first. After an
 error it goes on with the other nodes; the first error is returned, or `nothing`.

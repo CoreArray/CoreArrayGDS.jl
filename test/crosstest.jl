@@ -321,6 +321,30 @@ function edited_by_r(dir)
     close_gds(f)
 end
 
+# Files copied while compressed nodes are being written: that is what is left if the
+# program stops then. The data saved by `sync_gds` or `sync.gds` can be read.
+function unfinished(dir)
+    value(i) = Int32((i * 7919) % 1009)
+    f = create_gds(joinpath(dir, "writing.gds"))
+    for c in ("ZIP_RA:16K", "LZ4_RA:16K", "LZ4_RA.min:16K", "LZMA_RA:32K")
+        append_gdsn(add_gdsn(f, c, Int32[]; compress=c), value.(1:50_000))
+    end
+    sync_gds(f)
+    foreach(name -> append_gdsn(index_gdsn(f, name), value.(1:100_000)), ls_gdsn(f))
+    cp(joinpath(dir, "writing.gds"), joinpath(dir, "sync_julia.gds"))
+    close_gds(f)
+    rscript(dir, "sync.R", "sync_julia.gds", "sync.txt")
+    test_report(joinpath(dir, "sync.txt"))
+    for fn in filter(startswith("sync_r_"), readdir(dir))
+        f = open_gds(joinpath(dir, fn); allow_error=true)
+        for name in ls_gdsn(f)
+            x = read_gdsn(index_gdsn(f, name))
+            @test x == (name == "string" ? string.(value.(1:80_000)) : value.(1:80_000))
+        end
+        close_gds(f)
+    end
+end
+
 function run()
     if !have_gdsfmt()
         get(ENV, "COREARRAYGDS_CROSSTEST", "") == "true" &&
@@ -366,6 +390,9 @@ function run()
         end
         @testset "R edits a file of Julia" begin
             edited_by_r(dir)
+        end
+        @testset "files not closed" begin
+            unfinished(dir)
         end
     end
 end

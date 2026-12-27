@@ -231,7 +231,7 @@ dimensions).
 
 A dense numeric node with `_RA` compression that is still empty is built block by
 block, without holding the data in memory: it is then in write mode and cannot be
-read until [`readmode_gdsn`](@ref).
+read until [`readmode_gdsn`](@ref). [`sync_gds`](@ref) saves the data appended so far.
 """
 function append_gdsn(obj::AbstractGDSObj, val)
     n = _array(obj, "append_gdsn")
@@ -266,13 +266,28 @@ nothing if the node is not in write mode.
 """
 function readmode_gdsn(obj::AbstractGDSObj)
     (obj isa AbstractGDSArray && obj.writer !== nothing) || return obj
-    obj.pipe = ra_close!(obj.writer)
+    pipe = ra_close!(obj.writer)
     obj.writer = nothing
-    count = obj.pipe.raw_size * 8 ÷ bits_of(obj)
-    inner = prod(obj.dim[1:end-1])
-    obj.dim[end] = inner == 0 ? 0 : count ÷ inner
-    set_changed!(obj)
+    _set_written!(obj, pipe)
     return obj
+end
+
+# Save the data appended so far to a node in write mode, which can be continued. The
+# metadata of the node in the file always describe the data saved by the last call.
+function sync_writer!(n::AbstractGDSObj)
+    (n isa AbstractGDSArray && n.writer !== nothing) || return nothing
+    pipe = ra_sync!(n.writer)
+    pipe === nothing || _set_written!(n, pipe)
+    return nothing
+end
+
+function _set_written!(n::AbstractGDSArray, pipe)
+    n.pipe = pipe
+    count = pipe.raw_size * 8 ÷ bits_of(n)
+    inner = prod(n.dim[1:end-1])
+    n.dim[end] = inner == 0 ? 0 : count ÷ inner
+    set_changed!(n)
+    return nothing
 end
 
 """
@@ -287,7 +302,8 @@ function unload_gdsn(obj::AbstractGDSObj)
     foreach(unload_gdsn, children(obj))
     drop_index!(obj)
     if obj isa AbstractGDSArray && obj.writer !== nothing
-        set_changed!(set_data!(obj, Array{read_type(obj)}(undef, obj.dim...), obj.pipe))
+        empty = Array{read_type(obj)}(undef, obj.dim[1:end-1]..., 0)
+        set_changed!(set_data!(obj, empty, obj.pipe))
     end
     return nothing
 end
