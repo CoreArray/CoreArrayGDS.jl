@@ -143,11 +143,32 @@ Decompress the on-disk data bytes `raw` of a node. Returns `raw` unchanged when
 `pipe` is `nothing`.
 """
 decompress(::Nothing, raw::Vector{UInt8}) = raw
-decompress(::PipeZIP, raw::Vector{UInt8}) = transcode(CodecZlib.ZlibDecompressor, raw)
-decompress(::PipeXZ, raw::Vector{UInt8}) = transcode(CodecXz.XzDecompressor, raw)
-decompress(::PipeLZ4, raw::Vector{UInt8}) = transcode(CodecLz4.LZ4FrameDecompressor, raw)
+decompress(p::PipeZIP, raw::Vector{UInt8}) = _decompress(CodecZlib.ZlibDecompressor, raw, p)
+decompress(p::PipeXZ, raw::Vector{UInt8}) = _decompress(CodecXz.XzDecompressor, raw, p)
+decompress(p::PipeLZ4, raw::Vector{UInt8}) = _decompress(CodecLz4.LZ4FrameDecompressor, raw, p)
 decompress(p::PipeUnknown, ::Vector{UInt8}) =
     throw(RecodeStreamError("Unsupported compression coder '$(p.coder)'"))
+
+function _decompress(::Type{Codec}, raw::Vector{UInt8}, p::AbstractPipeMgrItem) where {Codec}
+    try
+        return transcode(Codec, raw)
+    catch
+        _is_unfinished(p, raw) || rethrow()
+        s = CodecZlib.TranscodingStreams.TranscodingStream(Codec(),
+            IOBuffer([raw[1:p.cmp_size]; zeros(UInt8, 4)]))
+        out = try read(s, p.raw_size) finally close(s) end
+        length(out) == p.raw_size || rethrow()
+        return out
+    end
+end
+
+# If gdsfmt stopped unexpectedly while a node was being written, its data have no end. What
+# was saved by `sync.gds` can be read: `raw_size` bytes from the first `cmp_size` bytes,
+# where ZIP data end with the bytes of a flush. LZ4 and LZMA need an end mark after them,
+# four zeros, which gdsfmt writes there as well until there are more data.
+_is_unfinished(p::Union{PipeLZ4,PipeXZ}, raw::Vector{UInt8}) = p.raw_size >= 0 && 0 < p.cmp_size < length(raw)
+_is_unfinished(p::PipeZIP, raw::Vector{UInt8}) = p.raw_size >= 0 && 4 <= p.cmp_size <= length(raw) &&
+    raw[p.cmp_size-3:p.cmp_size] == [0x00, 0x00, 0xff, 0xff]
 
 function decompress(p::PIPE_RA, raw::Vector{UInt8})
     r = ra_open((off, len) -> raw[off+1:off+len], typeof(p), length(raw))

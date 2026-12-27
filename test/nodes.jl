@@ -730,6 +730,37 @@ Sys.iswindows() || @testset "a full disk" begin
     end
 end
 
+@testset "compressed data without an end" begin
+    # gdsfmt can leave them, see "files not closed" in crosstest.jl; other errors are given
+    P = CoreArrayGDS
+    x = rand(UInt8(0):UInt8(9), 50_000)
+    n = UInt16(length(x))
+    bytes(v) = collect(reinterpret(UInt8, [htol(v)]))
+    zip = [0x78; 0x9c; 0x00; bytes(n); bytes(~n); x; 0x00; 0x00; 0x00; 0xff; 0xff]     # not compressed
+    lz4 = P.compress_data(P.PipeLZ4(-1, -1, 2, 1), x)[1][1:end-8]           # no end mark and checksum
+    for (T, data, mark) in ((P.PipeZIP, zip, UInt8[]), (P.PipeLZ4, lz4, zeros(UInt8, 4)))
+        p = T(length(x), length(data), 2, 1)
+        for more in (mark, rand(UInt8, 100), rand(UInt8, 100_000))
+            @test P.decompress(p, [data; more]) == x
+        end
+        @test_throws Exception P.decompress(T(length(x) + 1, length(data), 2, 1), [data; mark])
+    end
+    # finished, but damaged
+    result(f) = try f() catch; "error" end
+    for (T, Codec) in (P.PipeZIP => P.CodecZlib.ZlibDecompressor, P.PipeXZ => P.CodecXz.XzDecompressor,
+                       P.PipeLZ4 => P.CodecLz4.LZ4FrameDecompressor)
+        data, p = P.compress_data(T(-1, -1, 2, 1), x)
+        @test P.decompress(p, data) == x
+        for bad in (data[1:end-1], data[1:end-1000], [data[1:end-1]; ~data[end]])
+            @test_throws Exception P.decompress(p, bad)
+        end
+        for k in 1:37:length(data)
+            bad = copy(data); bad[k] ⊻= 0x55
+            @test result(() -> P.decompress(p, bad)) == result(() -> transcode(Codec, bad))
+        end
+    end
+end
+
 @testset "damaged files" begin
     with_gds() do fn
         f = create_gds(fn)
