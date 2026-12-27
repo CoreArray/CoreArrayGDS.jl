@@ -1,6 +1,6 @@
 # Rscript describe.R file.gds nodes.txt tree.txt: the description of each node by
-# objdesp.gdsn, the digest of its data ("" if it has none, "?" without the package digest)
-# and the tree printed by gdsfmt. Nodes in linked files are left out.
+# objdesp.gdsn, the digest of its data ("" if it has none, "?" if it is not known) and the
+# tree printed by gdsfmt. Nodes in linked files are left out.
 source("common.R")
 options(gds.crayon=FALSE)
 fn <- commandArgs(trailingOnly=TRUE)
@@ -13,6 +13,8 @@ for (path in ls.gdsn(f, include.hidden=TRUE, recursive=TRUE))
     d <- objdesp.gdsn(n)
     md5 <- if (!requireNamespace("digest", quietly=TRUE)) "?" else
         tryCatch(digest.gdsn(n, "md5"), error=function(e) "")
+    # older versions of gdsfmt, e.g. 1.50.1, have no digest of a file node
+    if (md5 == "" && d$type == "Raw") md5 <- "?"
     num <- function(x) format(x, scientific=FALSE, trim=TRUE)
     txt <- function(x) if (is.null(x)) "" else x
     ratio <- if (is.null(d$cpratio) || is.nan(d$cpratio)) "NA" else num(round(1e6*d$cpratio))
