@@ -41,11 +41,19 @@ Decode `total` elements of the array node `n` from its (already decompressed)
 data bytes `raw`.
 """
 decode(n::ANY_FIXED, raw::Vector{UInt8}, total::Int) = decode_span(n, raw, total, 0)
-decode(::GDSString{U}, raw::Vector{UInt8}, total::Int) where {U} = decode_indexed_str(raw, total, U)
-decode(::GDSCString{U}, raw::Vector{UInt8}, total::Int) where {U} = decode_cstr(raw, total, U)
+decode(n::Union{ANY_VLINT,ANY_VLSTR}, raw::Vector{UInt8}, total::Int) = decode_to(n, raw, total)[1]
 decode(::GDSSpArray{T}, raw::Vector{UInt8}, total::Int) where {T} = decode_sparse(raw, total, T)
-decode(::GDSVLInt, raw::Vector{UInt8}, total::Int) = decode_vlint(raw, total, true)
-decode(::GDSVLUInt, raw::Vector{UInt8}, total::Int) = decode_vlint(raw, total, false)
+
+"""
+    decode_to(n, raw, total) -> (elements, offset)
+
+As [`decode`](@ref), for types of variable length: the offset is that of the first byte
+after the last element.
+"""
+decode_to(::GDSString{U}, raw::Vector{UInt8}, total::Int) where {U} = decode_indexed_str(raw, total, U)
+decode_to(::GDSCString{U}, raw::Vector{UInt8}, total::Int) where {U} = decode_cstr(raw, total, U)
+decode_to(::GDSVLInt, raw::Vector{UInt8}, total::Int) = decode_vlint(raw, total, true)
+decode_to(::GDSVLUInt, raw::Vector{UInt8}, total::Int) = decode_vlint(raw, total, false)
 
 """
     decode_span(n, bytes, m, bit_off) -> Vector
@@ -161,7 +169,7 @@ function _read_strlen(io::IOBuffer, ::Type{U}) where {U}
 end
 
 """
-    decode_indexed_str(raw, n, U) -> Vector{String}
+    decode_indexed_str(raw, n, U) -> (Vector{String}, offset)
 
 Decode `n` indexed-variable strings: a packed code-unit count followed by that
 many code units. Covers dStr8/dStr16/dStr32 (dStrGDS.h CdString).
@@ -177,7 +185,7 @@ function decode_indexed_str(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
             out[i] = String(raw[p+1 : p+len])
             skip(io, len)
         end
-        return out
+        return out, position(io)
     end
     @inbounds for i in 1:n
         len = _read_strlen(io, U)
@@ -187,11 +195,11 @@ function decode_indexed_str(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
         end
         out[i] = _units_to_string(units)
     end
-    return out
+    return out, position(io)
 end
 
 """
-    decode_cstr(raw, n, U) -> Vector{String}
+    decode_cstr(raw, n, U) -> (Vector{String}, offset)
 
 Decode `n` NUL-terminated strings (code units until a zero unit). Covers
 dVStr8/dVStr16/dVStr32 (dStrGDS.h CdCString).
@@ -210,7 +218,7 @@ function decode_cstr(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
             out[i] = String(raw[start+1 : pos])
             pos += 1                             # skip the NUL terminator
         end
-        return out
+        return out, pos
     end
     io = IOBuffer(raw)
     @inbounds for i in 1:n
@@ -222,7 +230,7 @@ function decode_cstr(raw::Vector{UInt8}, n::Int, ::Type{U}) where {U}
         end
         out[i] = _units_to_string(units)
     end
-    return out
+    return out, position(io)
 end
 
 # --- sparse arrays ---
@@ -260,7 +268,7 @@ end
 # --- variable-length integers ---
 
 """
-    decode_vlint(raw, total, signed) -> Vector
+    decode_vlint(raw, total, signed) -> (Vector, offset)
 
 Decode `total` variable-length integers (7 bits/byte, 0x80 continuation; a 9th
 continuation forces bit 63). Signed values are zig-zag encoded. (dVLIntGDS.h.)
@@ -290,7 +298,7 @@ function decode_vlint(raw::Vector{UInt8}, total::Int, signed::Bool)
             out[i] = v
         end
     end
-    return out
+    return out, pos - 1
 end
 
 # ---------------------------------------------------------------------------

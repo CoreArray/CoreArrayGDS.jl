@@ -984,6 +984,51 @@ function damage_stream!(f!, n, id, pipe=nothing)
     return pipe
 end
 
+@testset "damaged elements of variable length" begin
+    # A damaged element moves all elements after it: wrong values were read without an error
+    N = 200_000
+    strs = ["rs$k" for k in 100_001:100_000+N]
+    data = ["string" => strs, "cstring" => strs, "string16" => strs,
+            "vl_int" => repeat([200, 5000], N ÷ 2), "vl_uint" => repeat([200, 5000], N ÷ 2)]
+    # one byte before the element 65537
+    function damage!(raw, s)
+        i = 100_000
+        if startswith(s, "vl")                      # the first byte of an integer becomes the last
+            i = findnext(>=(0x80), raw, i); raw[i] ⊻= 0x80
+        elseif s == "cstring"                       # one more string
+            i = findnext(!=(0x00), raw, i); raw[i] = 0x00
+        else                                        # a smaller length
+            i = findnext(==(UInt8('r')), raw, i); raw[i-1] -= 0x01
+        end
+    end
+    for compress in ("", "ZIP_RA:16K", "ZIP"), (s, x) in data
+        with_gds() do fn
+            f = create_gds(fn)
+            n = add_gdsn(f, "x", x; storage=s, compress)
+            n.pipe = damage_stream!(raw -> damage!(raw, s), n, n.data_id, n.pipe)
+            # the checkpoints are damaged, but not the data
+            m = add_gdsn(f, "y", x; storage=s, compress)
+            damage_stream!(raw -> (raw[7] ⊻= 0x01), m, m.index_id)
+            close_gds(f)
+            reopen(fn) do f
+                n = index_gdsn(f, "x")
+                for _ in 1:2
+                    @test_throws r"Damaged (strings|integers) found before element 65537" read_gdsn(n)
+                    if compress != "ZIP"
+                        @test_throws "found before element 65537" read_gdsn(n, [60_000], [N - 60_000])
+                        @test read_gdsn(n, [70_000], [100_000]) == x[70_000:169_999]
+                        @test read_gdsn(n, [1], [10]) == x[1:10]
+                    end
+                end
+                m = index_gdsn(f, "y")
+                @test read_gdsn(m) == x
+                @test read_gdsn(m, [2], [N - 1]) == x[2:N]
+                @test read_gdsn(m, [140_000], [5]) == x[140_000:140_004]
+            end
+        end
+    end
+end
+
 @testset "damaged tables for random access" begin
     N = 300_000
     x = [k % 3 == 0 ? k : 0 for k in 1:N]

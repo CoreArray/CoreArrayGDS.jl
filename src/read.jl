@@ -109,8 +109,23 @@ end
 
 function read_all(n::AbstractGDSArray)
     raw = decompress(n.pipe, stream_bytes(n.blocks, n.data_id))
-    flat = decode(n, raw, prod(n.dim))
+    flat = _decode_all(n, raw, prod(n.dim))
     return length(n.dim) == 1 ? flat : reshape(flat, n.dim...)
+end
+
+_decode_all(n::AbstractGDSArray, raw::Vector{UInt8}, total::Int) = decode(n, raw, total)
+function _decode_all(n::Union{ANY_VLINT,ANY_VLSTR}, raw::Vector{UInt8}, total::Int)
+    _check_count(raw, total)
+    out, stop = try
+        decode_to(n, raw, total)
+    catch e
+        e isa InterruptException && rethrow()
+        Vector{read_type(n)}(undef, total), -1
+    end
+    # If the elements do not end at the end of the data, some may be damaged and those after
+    # them wrong: read again and compare the positions with the checkpoints.
+    stop == length(raw) || _read_range!(out, n, stream_index(n, DataWindow(raw)), 0)
+    return out
 end
 
 """Read the block given by one range per dimension."""
@@ -252,10 +267,13 @@ end
 """The known positions in the data of a node, at first just those stored in the file."""
 function stream_index!(n::AbstractGDSArray)
     if n.index === nothing
-        bytes = has_stream(n.blocks, n.index_id) ? stream_bytes(n.blocks, n.index_id) : UInt8[]
-        n.index = StreamIndex(DataWindow(raw_reader(n), raw_size(n)), load_index(n, bytes, raw_size(n))...)
+        n.index = stream_index(n, DataWindow(raw_reader(n), raw_size(n)))
     end
     return n.index::StreamIndex
+end
+function stream_index(n::AbstractGDSArray, w::DataWindow)
+    bytes = has_stream(n.blocks, n.index_id) ? stream_bytes(n.blocks, n.index_id) : UInt8[]
+    return StreamIndex(w, load_index(n, bytes, w.size)...)
 end
 
 """Forget the positions and the data kept for reading a node and the nodes in it."""
@@ -277,7 +295,7 @@ function read_range(n::Union{ANY_VLINT,ANY_VLSTR,GDSSpArray}, e0::Int, m::Int)
     x = stream_index!(n)
     out = Vector{read_type(n)}(undef, m)
     forget_if_error(n) do
-        x.last_elem, x.last_pos = _read_range!(out, n, x.window, x, Int64(e0))
+        x.last_elem, x.last_pos = _read_range!(out, n, x, Int64(e0))
     end
     return out
 end
@@ -294,18 +312,51 @@ function forget_if_error(f, n::AbstractGDSArray)
     end
 end
 
+# When the element `e` of variable length is reached at the byte `pos`, compare it with the
+# checkpoint in the file. If they differ, one of them is damaged. The elements are fine if
+# the rest of them ends at the end of the data, and then the checkpoints are not used.
+function check_position!(n::Union{ANY_VLINT,ANY_VLSTR}, x::StreamIndex, e::Int64, pos::Int64)
+    k = searchsortedlast(x.elem, e)
+    (x.elem[k] != e || x.pos[k] == pos) && return nothing
+    stop = pos
+    good = try
+        for _ in e+1:prod(n.dim)
+            stop = skip_element(n, x.window, stop)
+        end
+        stop == x.window.size
+    catch err
+        err isa InterruptException && rethrow()
+        false
+    end
+    good || throw(GDSArrayError(
+        "Damaged $(n isa ANY_VLINT ? "integers" : "strings") found before element $(e + 1)"))
+    resize!(x.elem, 1)
+    resize!(x.pos, 1)
+    return nothing
+end
+
+skip_element(::ANY_VLINT, w::DataWindow, pos::Int64) = vlint_at(w, pos)[2]
+skip_element(n::ANY_VLSTR, w::DataWindow, pos::Int64) = find_string(n, w, pos)[3]
+
 # Each method returns the element and the byte where the next read can go on.
-function _read_range!(out::Vector{T}, ::ANY_VLINT, w::DataWindow, x::StreamIndex, e0::Int64) where {T}
+function _read_range!(out::Vector{T}, n::ANY_VLINT, x::StreamIndex, e0::Integer) where {T}
+    w = x.window
     e, pos = position_before(x, e0)
-    for _ in e+1:e0
-        _, pos = vlint_at(w, pos)
+    stop = e0 + length(out)
+    while e < stop
+        next = min(stop, (e ÷ INDEX_STRIDE + 1) * INDEX_STRIDE)     # up to a checkpoint
+        for _ in e+1:min(e0, next)
+            _, pos = vlint_at(w, pos)
+        end
+        for i in max(e, e0)-e0+1:next-e0
+            v, pos = vlint_at(w, pos)
+            # signed integers are zig-zag encoded
+            out[i] = T === UInt64 ? v : reinterpret(Int64, (v >> 1) ⊻ -(v & 1))
+        end
+        e = next
+        e % INDEX_STRIDE == 0 && check_position!(n, x, e, pos)
     end
-    for i in eachindex(out)
-        v, pos = vlint_at(w, pos)
-        # signed integers are zig-zag encoded
-        out[i] = T === UInt64 ? v : reinterpret(Int64, (v >> 1) ⊻ -(v & 1))
-    end
-    return e0 + length(out), pos
+    return e, pos
 end
 
 # The variable-length integer at `pos`, and the offset after it
@@ -326,13 +377,15 @@ end
 # strings, as files of older versions have none.
 const STR_STRIDE = 256
 
-function _read_range!(out::Vector{String}, n::ANY_VLSTR, w::DataWindow, x::StreamIndex, e0::Int64)
+function _read_range!(out::Vector{String}, n::ANY_VLSTR, x::StreamIndex, e0::Integer)
+    w = x.window
     e, pos = position_before(x, e0)
     stop = e0 + length(out)
     while e < stop
         start, len, pos = find_string(n, w, pos)
         e >= e0 && (out[e-e0+1] = string_at(n, w, start, len))
         e += 1
+        e % INDEX_STRIDE == 0 && check_position!(n, x, e, pos)
         if e % STR_STRIDE == 0 && e > last(x.elem)
             push!(x.elem, e)
             push!(x.pos, pos)
@@ -373,7 +426,8 @@ function string_at(::Union{GDSString{U},GDSCString{U}}, w::DataWindow, pos::Int6
 end
 
 # Records: a number of zeros, or 0 and a value other than zero
-function _read_range!(out::Vector{T}, ::GDSSpArray, w::DataWindow, x::StreamIndex, e0::Int64) where {T}
+function _read_range!(out::Vector{T}, ::GDSSpArray, x::StreamIndex, e0::Integer) where {T}
+    w = x.window
     fill!(out, zero(T))
     e, pos = position_before(x, e0)
     record = (e, pos)
