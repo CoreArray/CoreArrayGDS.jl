@@ -385,13 +385,13 @@ end
             @test read_gdsn(g) == Int32.(1:15000)
             close_gds(r)
 
-            # unload_gdsn discards a pending (unfinalized) from-empty append build
+            # unload_gdsn completes a pending (unfinalized) from-empty append build
             f2 = open_gds(tmp, false)
             h = add_gdsn(f2, "h", Int32[]; storage="int32", compress="LZMA_RA")
             append_gdsn(h, Int32[1,2,3])             # enters write mode (from empty)
             @test_throws Exception read_gdsn(h)
-            unload_gdsn(h)                            # discard the pending append
-            @test read_gdsn(h) == Int32[]            # back to empty (build discarded)
+            unload_gdsn(h)
+            @test read_gdsn(h) == Int32[1,2,3]
             # appending to the already-finalized "g" is atomic (no write mode)
             append_gdsn(index_gdsn(f2, "g"), Int32[15001])
             @test read_gdsn(index_gdsn(f2, "g")) == Int32.(1:15001)

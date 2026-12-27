@@ -550,15 +550,15 @@ end
                     @test part(index_gdsn(f, "y" * s)) == v[150_001:150_005]
                 end
             end
-            # a node in write mode is discarded, or completed and read
+            # a node in write mode is completed and read
             reopen(fn, false) do f
                 n = add_gdsn(f, "w", Int32[]; compress=c)
                 append_gdsn(n, a); readmode_gdsn(n)
                 @test part(n) == a[150_001:150_005]
                 n = add_gdsn(f, "v", Int32[]; compress=c)
                 append_gdsn(n, a); unload_gdsn(n)
-                @test isempty(read_gdsn(n))
-                append_gdsn(n, b); readmode_gdsn(n)
+                @test part(n) == a[150_001:150_005]
+                write_gdsn(n, Int32[]); append_gdsn(n, b); unload_gdsn(root_gdsn(f))
                 @test part(n) == b[150_001:150_005]
             end
         end
@@ -706,6 +706,7 @@ Sys.iswindows() || @testset "a full disk" begin
             @test_throws SystemError append_gdsn(n3, x)
             @test_throws SystemError append_gdsn(n1, x)
             @test_throws "incomplete" append_gdsn(n1, x[1:10])
+            @test_throws "incomplete" unload_gdsn(n1)
             @test ls_gdsn(f) == ["small", "n1", "n2", "n3"]
             add_gdsn(f, "last", ["a", "b"])                 # there is some space left
             @test_throws "incomplete" close_gds(f)          # "n1" cannot be completed
@@ -788,7 +789,7 @@ end
 end
 
 @testset "changing the compression of a node in write mode" begin
-    # it was an error; the data are only discarded by `unload_gdsn`
+    # it was an error, and `unload_gdsn` discarded the data
     with_gds() do fn
         x = rand(1:9, 3, 10_000)
         for compress in ("", "ZIP", "LZMA_RA"), sync in (true, false)
@@ -802,11 +803,11 @@ end
             m = add_gdsn(f, "y", x[:, 1:0]; compress="ZIP_RA")
             append_gdsn(m, x); sync && sync_gds(f)
             unload_gdsn(m)
-            @test size(read_gdsn(m)) == (3, 0)
+            @test read_gdsn(m) == x
             append_gdsn(m, x[:, 1:7])
             close_gds(f)
             reopen(fn) do f
-                @test read_gdsn(index_gdsn(f, "x")) == x && read_gdsn(index_gdsn(f, "y")) == x[:, 1:7]
+                @test read_gdsn(index_gdsn(f, "x")) == x && read_gdsn(index_gdsn(f, "y")) == [x x[:, 1:7]]
             end
         end
     end
@@ -1511,6 +1512,7 @@ end
             append_gdsn(add_gdsn(f, "unload $o", Int32[]; compress=o), A)
             unload_gdsn(index_gdsn(f, "unload $o"))
             @test objdesp_gdsn(index_gdsn(f, "unload $o")).compress == o
+            @test read_gdsn(index_gdsn(f, "unload $o")) == A
         end
         # files may not have the level or the block size, and then there are the defaults
         n = index_gdsn(f, "ZIP_RA.fast:16K")

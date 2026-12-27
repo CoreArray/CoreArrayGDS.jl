@@ -246,8 +246,8 @@ function append_gdsn(obj::AbstractGDSObj, val)
     count = n.writer === nothing ? prod(n.dim) : n.writer.raw_size * 8 ÷ bits_of(n)
     (count + length(A)) ÷ prod(inner) <= MAX_DIM || throw(GDSArrayError(
         "append_gdsn: the length of the last dimension should not be greater than $MAX_DIM"))
-    # Appending to a node with data goes through read + recompress instead, so
-    # that unload_gdsn cannot lose data that were complete before.
+    # A node that has been completed cannot be continued: its data are read, and compressed
+    # again together with the new ones.
     if n isa GDSArray && n.pipe isa PIPE_RA && (n.writer !== nothing || prod(n.dim) == 0)
         n.writer === nothing && (n.writer = RA_Write(n.blocks, n.data_id, n.pipe))
         ra_write!(n.writer, encode!(n, A)[1])
@@ -297,16 +297,13 @@ end
 
 Release the memory held for a node and its descendants: the block decompressed last
 and the table of positions in variable-length data, which are read again when needed.
-The data of a node in write mode (see [`append_gdsn`](@ref)) are discarded, which leaves
-the node empty.
+A node in write mode (see [`append_gdsn`](@ref)) is completed, as by
+[`readmode_gdsn`](@ref).
 """
 function unload_gdsn(obj::AbstractGDSObj)
-    foreach(unload_gdsn, children(obj))
+    err = try_each_node(readmode_gdsn, obj)
     drop_index!(obj)
-    if obj isa AbstractGDSArray && obj.writer !== nothing
-        empty = Array{read_type(obj)}(undef, obj.dim[1:end-1]..., 0)
-        set_changed!(set_data!(obj, empty, obj.pipe))
-    end
+    err === nothing || throw(err)
     return nothing
 end
 
