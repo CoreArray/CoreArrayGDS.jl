@@ -22,7 +22,9 @@ then read over HTTP range requests, fetching only the bytes that are read.
 Network files are always read-only.
 
 A file that is damaged, e.g. not copied completely or not closed because of a crash, can
-be opened with `allow_error=true` for reading the data that are left.
+be opened with `allow_error=true` as far as possible. With `readonly=false`, the damaged
+block information is corrected in the file, so that new data can be written to it: make a
+copy of the file before that.
 """
 function open_gds(filename::AbstractString, readonly::Bool=true, allow_dup::Bool=false;
                   allow_error::Bool=false)
@@ -33,7 +35,7 @@ function open_gds(filename::AbstractString, readonly::Bool=true, allow_dup::Bool
         bc = open_blocks_url(filename; allow_error)
     end
     try
-        return GDSFile(String(filename), readonly, bc, load_tree(bc))
+        return GDSFile(String(filename), readonly, bc, load_tree(bc; repair = allow_error))
     catch
         close_blocks(bc)
         rethrow()

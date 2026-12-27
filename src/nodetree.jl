@@ -37,23 +37,32 @@ end
 # Loading
 # ---------------------------------------------------------------------------
 
-"""Load the whole node tree of a file and return its root folder."""
-function load_tree(bc::BlockCollection)
+"""
+Load the whole node tree of a file and return its root folder. With `repair`, a damaged
+file is made ready for writing.
+"""
+function load_tree(bc::BlockCollection; repair::Bool=false)
     root = GDSRoot(; name = "", blocks = bc, ns_id = bc.entry_id)
     load!(root, read_namespace(stream_bytes(bc, bc.entry_id)))
     load_children!(root)
-    bc.readonly || find_shared!(bc, root)
+    if !bc.readonly
+        claimed = find_shared!(bc, root)
+        # a new stream does not get the id of a lost one, whose node would have its data then
+        bc.next_id = max(bc.next_id, maximum(claimed; init=UInt32(0)) + UInt32(1))
+        repair && repair_blocks!(bc, claimed)
+    end
     return root
 end
 
-# Note the streams that are claimed more than once by the nodes below and including `n`.
-# In a damaged file, a node can have the data or the metadata of another one.
+# Note the streams that are claimed more than once by the nodes below and including `n`,
+# and return the ids of all their streams. In a damaged file, a node can have the data or
+# the metadata of another one.
 function find_shared!(bc::BlockCollection, n::AbstractGDSObj, claimed=Set{UInt32}())
     for id in _streams(n)
         id == 0 || (id in claimed ? push!(bc.shared, id) : push!(claimed, id))
     end
     foreach(c -> find_shared!(bc, c, claimed), children(n))
-    return nothing
+    return claimed
 end
 
 load_children!(::AbstractGDSObj) = nothing

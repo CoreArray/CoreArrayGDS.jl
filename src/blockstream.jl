@@ -59,7 +59,8 @@ The block streams of one GDS file, local or remote (C++ `CdBlockCollection`).
 existing file) or when the file is synchronized or closed (`true`, a new file).
 `readers` has the reader of each random-access stream that has been read in part, with
 the block it decompressed last; see `drop_reader!`. `shared` has the streams that more
-than one node of a damaged file claims; see `find_shared!`.
+than one node of a damaged file claims; see `find_shared!`. `corrected` has all blocks of a
+damaged file, if some differ from what is in the file; see `repair_blocks!`.
 """
 mutable struct BlockCollection
     io::IO
@@ -74,6 +75,7 @@ mutable struct BlockCollection
     deferred::Bool
     readers::Dict{UInt32,Any}           # RA_Read by stream id, see pipe.jl
     shared::Set{UInt32}
+    corrected::Vector{BlockInfo}
 end
 
 # --- open / create / close ---
@@ -106,7 +108,7 @@ function create_blocks(path::AbstractString)
     _write_file_header(io, GDS_FILE_VERSION, UInt32(1))
     return _register!(BlockCollection(io, String(path), false, GDS_FILE_VERSION,
         UInt32(1), Int64(GDS_CODE_START), Dict{UInt32,BlockStream}(), BlockInfo[],
-        UInt32(2), true, Dict{UInt32,Any}(), Set{UInt32}()))
+        UInt32(2), true, Dict{UInt32,Any}(), Set{UInt32}(), BlockInfo[]))
 end
 
 function _write_file_header(io::IO, version::UInt16, entry_id::UInt32)
@@ -117,8 +119,8 @@ end
 
 # Scan a block container over any seekable `IO` (local file or remote stream).
 # Only the block headers are read. A damaged file is an error unless `allow_error`: what
-# is wrong is then left out, as in gdsfmt. This is not possible for writing: the scan
-# might not find a new block after the damaged ones when the file is opened again.
+# is wrong is then corrected or left out, as in gdsfmt. For writing, `repair_blocks!` has
+# to follow, or else the scan might not find a new block when the file is opened again.
 function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=true,
                      allow_error::Bool=false)
     sz < GDS_CODE_START && throw(GDSFileError("'$path' is not a GDS file: too short"))
@@ -127,9 +129,12 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
         throw(GDSFileError("'$path' is not a GDS file: invalid magic prefix"))
     version = read_u16(io)
     entry_id = read_blockid(io)
-    damaged(msg) = readonly && allow_error ||
-        throw(StreamError("$msg. The file is damaged: use `readonly=true` and " *
-                          "`allow_error=true` to read what is left"))
+    corrected = false
+    function damaged(msg)
+        allow_error || throw(StreamError("$msg. The file is damaged: use `allow_error=true` " *
+                                         "to open it as far as possible"))
+        corrected = true
+    end
 
     all = BlockInfo[]
     pos = Int64(GDS_CODE_START)
@@ -139,15 +144,21 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
         next = read_gdspos(io)
         span = sizefield & POS_MASK
         head = (sizefield & POS_HEAD_BIT) != 0
-        if span < (head ? PREFIX_HEAD : PREFIX_NONHEAD)
+        if span < PREFIX_NONHEAD
             damaged("Invalid block size ($span) at position $pos")
             # It is unknown where the next block starts: a file can end with zeros after a crash.
+            readonly || throw(StreamError(
+                "The file is damaged from position $pos on: it can only be opened with `readonly=true`"))
             break
         end
         if span > sz - pos
             damaged("Invalid block size ($span) at position $pos, unexpected end of file")
             span = sz - pos
-            head &= span >= PREFIX_HEAD
+        end
+        if head && span < PREFIX_HEAD
+            damaged("Invalid block size ($span) at position $pos")
+            head = false                        # without a complete id and size: not used
+            next = Int64(0)
         end
         if next >= sz
             damaged("Invalid position of the next block ($next), unexpected end of file")
@@ -180,13 +191,18 @@ function load_blocks(io::IO, path::AbstractString, sz::Int64; readonly::Bool=tru
         s = BlockStream(id, logsize, chain)
         # a stream cannot be larger than its blocks: a damaged size is not used, as it could
         # need a huge amount of memory
-        s.logical_size = min(logsize, _capacity(s))
+        if logsize > _capacity(s)
+            s.logical_size = _capacity(s)
+            corrected = true
+        end
         get!(streams, id, s)
         id > maxid && (maxid = id)
     end
     unused = BlockInfo[b for b in all if haskey(unlinked, b.abs_start)]
+    foreach(b -> b.next_abs = 0, unused)
     return _register!(BlockCollection(io, String(path), readonly, version, entry_id,
-        sz, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}(), Set{UInt32}()))
+        readonly ? sz : pos, streams, unused, maxid + UInt32(1), false, Dict{UInt32,Any}(),
+        Set{UInt32}(), corrected ? all : BlockInfo[]))
 end
 
 function close_blocks(bc::BlockCollection)
@@ -419,6 +435,26 @@ function delete_stream!(bc::BlockCollection, id::UInt32)
         push!(bc.unused, b)
     end
     delete!(bc.streams, id)
+    return nothing
+end
+
+"""
+Write the block information of a damaged file corrected by `load_blocks` to the file, so
+that new data can be written to it (C++ `RepairStream`). `claimed` has the ids of the
+streams of all nodes: a stream that is lost becomes an empty one, so that its id is not
+free any more.
+"""
+function repair_blocks!(bc::BlockCollection, claimed)
+    if !isempty(bc.corrected)
+        flush(bc.io)
+        truncate(bc.io, bc.streamsize)           # an incomplete header at the end
+        foreach(b -> _write_block_header!(bc, b), bc.corrected)
+        foreach(s -> _set_logical_size!(bc, s, s.logical_size), values(bc.streams))
+        empty!(bc.corrected)
+    end
+    for id in claimed
+        id == 0 || has_stream(bc, id) || write_stream!(bc, id, UInt8[])
+    end
     return nothing
 end
 

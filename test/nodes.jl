@@ -752,7 +752,7 @@ end
         link(b, v) = (d = copy(good); d[b.abs_start+7:b.abs_start+12] = gdspos(v); d)
         all_good = ["x", "y", "last", "z"]
         for (damaged, readable) in [
-                [good; zeros(UInt8, 100)] => all_good,      # after a crash
+                [good; zeros(UInt8, 100)] => all_good,      # after a crash, the first one
                 [good; zeros(UInt8, 5)] => all_good,
                 [good; fill(0xff, 100)] => all_good,
                 good[1:end-1000] => ["x", "y", "z"],        # not copied completely
@@ -765,7 +765,6 @@ end
             for readonly in (true, false)
                 @test_throws CoreArrayGDS.StreamError open_gds(fn, readonly)
             end
-            @test_throws "readonly=true" open_gds(fn, false; allow_error=true)
             @test_throws CoreArrayGDS.StreamError cleanup_gds(fn)
             @test read(fn) == damaged                       # nothing is changed
             f = open_gds(fn; allow_error=true)
@@ -779,6 +778,29 @@ end
                     @test_throws CoreArrayError read_gdsn(n)
                     @test read_gdsn(n, [1], [10]) == 1:10   # before the damaged part
                 end
+            end
+            close_gds(f)
+
+            # for writing, the block information is corrected in the file if this is possible
+            if damaged == [good; zeros(UInt8, 100)]
+                @test_throws "readonly=true" open_gds(fn, false; allow_error=true)
+                @test read(fn) == damaged
+                continue
+            end
+            f = open_gds(fn, false; allow_error=true)
+            add_gdsn(f, "new", 1:10)
+            put_attr_gdsn(index_gdsn(f, "z"), "attr", "a"^500)
+            close_gds(f)
+            f = open_gds(fn, false)
+            append_gdsn(index_gdsn(f, "new"), 11:2000)
+            close_gds(f)
+            f = open_gds(fn)
+            @test ls_gdsn(f) == [all_good; "new"]
+            @test read_gdsn(index_gdsn(f, "new")) == 1:2000
+            @test get_attr_gdsn(index_gdsn(f, "z")) == ["attr" => "a"^500]
+            for name in readable
+                x = Dict("x" => 1:1000, "y" => ["a", "b"], "last" => 1:2000, "z" => [1.5, 2.5])[name]
+                @test read_gdsn(index_gdsn(f, name)) == x
             end
             close_gds(f)
         end
@@ -868,6 +890,62 @@ end
         @test get_attr_gdsn(root_gdsn(f)) == get_attr_gdsn(index_gdsn(f, "x")) == ["a" => 1]
         @test read_gdsn(index_gdsn(f, "x")) == [1, 2]
         close_gds(f)
+    end
+end
+
+@testset "the id of a lost stream" begin
+    # it was given to the next stream, and the node that had lost it got the data
+    with_gds() do fn
+        for allow_error in (false, true)
+            f = create_gds(fn)
+            add_gdsn(f, "x", [1, 2])
+            y = add_gdsn(f, "y", [3, 4])
+            CoreArrayGDS.delete_stream!(f.blocks, y.data_id)
+            y.ns_id, y.data_id = CoreArrayGDS.reserve_id!(f.blocks), CoreArrayGDS.reserve_id!(f.blocks)
+            close_gds(f)
+            for k in 1:3
+                f = open_gds(fn, false; allow_error)
+                add_gdsn(f, "new$k", [5, 6])
+                close_gds(f)
+            end
+            reopen(fn) do f
+                @test_throws CoreArrayError read_gdsn(index_gdsn(f, "y"))
+                @test all(k -> read_gdsn(index_gdsn(f, "new$k")) == [5, 6], 1:3)
+                @test read_gdsn(index_gdsn(f, "x")) == [1, 2]
+                @test CoreArrayGDS.has_stream(f.blocks, index_gdsn(f, "y").data_id) == allow_error
+            end
+        end
+    end
+end
+
+@testset "writing to a file cut off at the end" begin
+    with_gds() do fn
+        x = Int32.(1:3000)
+        s = ["v$k" for k in 1:70_000]
+        f = create_gds(fn)
+        add_gdsn(f, "int", x; compress="ZIP_RA"); add_gdsn(f, "str", s); add_gdsn(f, "last", rand(10))
+        close_gds(f)
+        # the data of "last" are now in a second block at the end, of 39932 bytes
+        reopen(f -> write_gdsn(index_gdsn(f, "last"), rand(5000)), fn, false)
+        good = read(fn)
+        for n in [1:80; 100:97:3000; 30_000; 39_900:39_931]
+            write(fn, good[1:end-n])
+            f = open_gds(fn, false; allow_error=true)
+            add_gdsn(f, "new", 1:10)
+            put_attr_gdsn(index_gdsn(f, "int"), "attr", "y"^500)
+            close_gds(f)
+            f = open_gds(fn, false)                         # not damaged any more
+            append_gdsn(index_gdsn(f, "new"), 11:20_000)
+            close_gds(f)
+            reopen(fn) do f
+                @test ls_gdsn(f) == ["int", "str", "last", "new"]
+                @test read_gdsn(index_gdsn(f, "int")) == x && read_gdsn(index_gdsn(f, "str")) == s
+                @test get_attr_gdsn(index_gdsn(f, "int")) == ["attr" => "y"^500]
+                @test read_gdsn(index_gdsn(f, "new")) == 1:20_000
+                # "last" does not get the data of a new stream
+                @test_throws CoreArrayError read_gdsn(index_gdsn(f, "last"))
+            end
+        end
     end
 end
 
