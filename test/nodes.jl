@@ -787,6 +787,31 @@ end
     end
 end
 
+@testset "changing the compression of a node in write mode" begin
+    # it was an error; the data are only discarded by `unload_gdsn`
+    with_gds() do fn
+        x = rand(1:9, 3, 10_000)
+        for compress in ("", "ZIP", "LZMA_RA"), sync in (true, false)
+            f = create_gds(fn)
+            n = add_gdsn(f, "x", x[:, 1:0]; compress="ZIP_RA")
+            append_gdsn(n, x[:, 1:5000]); sync && sync_gds(f)
+            append_gdsn(n, x[:, 5001:end])
+            @test_throws CoreArrayError compression_gdsn(n, "INVALID")
+            compression_gdsn(n, compress)
+            @test read_gdsn(n) == x
+            m = add_gdsn(f, "y", x[:, 1:0]; compress="ZIP_RA")
+            append_gdsn(m, x); sync && sync_gds(f)
+            unload_gdsn(m)
+            @test size(read_gdsn(m)) == (3, 0)
+            append_gdsn(m, x[:, 1:7])
+            close_gds(f)
+            reopen(fn) do f
+                @test read_gdsn(index_gdsn(f, "x")) == x && read_gdsn(index_gdsn(f, "y")) == x[:, 1:7]
+            end
+        end
+    end
+end
+
 @testset "compressed data without an end" begin
     # gdsfmt can leave them, see "files not closed" in crosstest.jl; other errors are given
     P = CoreArrayGDS

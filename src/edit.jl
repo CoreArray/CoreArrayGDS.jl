@@ -169,7 +169,8 @@ end
 
 """
 Change the compression of an array or a file node (`""` for none, or an option as in
-[`add_gdsn`](@ref)); the data are written again.
+[`add_gdsn`](@ref)); the data are written again. A node in write mode (see
+[`append_gdsn`](@ref)) is completed first.
 """
 function compression_gdsn(obj::AbstractGDSObj, compress::AbstractString = "")
     pipe = resolve_compress(compress)
@@ -181,6 +182,7 @@ function compression_gdsn(obj::AbstractGDSObj, compress::AbstractString = "")
         obj.pipe = pipe
     else
         n = _array(obj, "compression_gdsn")
+        readmode_gdsn(n)
         set_data!(n, read_gdsn(n), pipe)
     end
     set_changed!(obj)
